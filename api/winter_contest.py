@@ -166,7 +166,7 @@ __NAV_CSS__
     body.oc-root { margin: 0; }
     .wc { --gold: #e2b14a; --gold-ink: #071526; --sea: #1aa6b8; --foam: #f4efe2; box-sizing: border-box; color: var(--foam); font-family: "Avenir Next", "Segoe UI", sans-serif; }
     .wc * { box-sizing: border-box; }
-    body.oc-root .wrap.wc { max-width: none; padding: 0 0 48px; background: #071526; min-height: 100vh; }
+    body.oc-root .wrap.wc { max-width: none; padding: 0 0 48px; background: #071526; min-height: 100vh; container-type: inline-size; container-name: wc; }
     .wc-hero {
       position: relative;
       overflow: hidden;
@@ -223,6 +223,13 @@ __NAV_CSS__
     .wc-of, .wc-avg { margin: 6px 0 0; color: #d5deea; font-size: 14px; font-weight: 650; }
     .wc-empty { background: rgba(7, 21, 38, 0.72); border: 1px dashed #2c5270; border-radius: 16px; padding: 22px 16px; color: #ffe08a; font-weight: 700; }
     #asOf { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    @container wc (min-width: 481px) and (max-width: 1253px) {
+      .wc-hero { display: flex; flex-direction: column; }
+      .wc-hero-top { order: 1; }
+      .wc-hero-copy { order: 2; }
+      .wc-sun { position: relative; order: 3; top: auto; right: auto; align-self: flex-end; width: 180px; height: 180px; margin: 16px 28px 0 0; z-index: 1; }
+      .wc-qualify { order: 4; margin-top: 16px; }
+    }
     @media (max-width: 480px) {
       .wc-sun { display: none; }
       body.oc-root h1.wc-title { font-size: 48px; }

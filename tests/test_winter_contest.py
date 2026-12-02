@@ -280,6 +280,7 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("width: 150px", html)
         self.assertNotIn("min-height: 250px", html)
         self.assertNotIn("min(100%, 280px)", html)
+        self.assertIn("@container wc (min-width: 481px) and (max-width: 1253px)", html)
         self.assertIn("@media (max-width: 480px)", html)
         self.assertIn(".wc-sun { display: none; }", html)
         self.assertIn('countUnit(total, "demo", "demos")', html)

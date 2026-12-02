@@ -163,7 +163,8 @@ HTML = r"""<!doctype html>
   <title>Happy Solar — Winter Contest</title>
   <style>
 __NAV_CSS__
-    .wc { --gold: #f0c14b; --gold-ink: #071526; --sea: #1aa6b8; --foam: #f4efe2; box-sizing: border-box; color: var(--foam); font-family: "Avenir Next", "Segoe UI", sans-serif; }
+    body.oc-root { margin: 0; }
+    .wc { --gold: #e2b14a; --gold-ink: #071526; --sea: #1aa6b8; --foam: #f4efe2; box-sizing: border-box; color: var(--foam); font-family: "Avenir Next", "Segoe UI", sans-serif; }
     .wc * { box-sizing: border-box; }
     body.oc-root .wrap.wc { max-width: none; padding: 0 0 48px; background: #071526; min-height: 100vh; }
     .wc-hero {
@@ -176,7 +177,7 @@ __NAV_CSS__
         radial-gradient(circle at 12% 100%, rgba(14, 120, 132, 0.4) 0 12%, rgba(14, 120, 132, 0) 13%),
         linear-gradient(180deg, #071526 0%, #0c2344 58%, #0e3c55 100%);
     }
-    .wc-sun { position: absolute; right: 8%; top: 86px; width: 180px; height: 180px; color: #f0c14b; opacity: 0.55; }
+    .wc-sun { position: absolute; right: 4%; top: 72px; width: 150px; height: 150px; color: #e2b14a; opacity: 1; pointer-events: none; z-index: 0; }
     .wc-palm { position: absolute; bottom: -8px; width: 210px; height: 280px; color: #0e6e78; opacity: 0.95; }
     .wc-palm.left { left: -20px; transform: scaleX(-1); }
     .wc-palm.right { right: -12px; color: #1493a4; }
@@ -190,10 +191,10 @@ __NAV_CSS__
     body.oc-root h1.wc-title { margin: 10px 0 0; font-family: Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, serif; font-size: 84px; font-weight: 650; font-style: italic; line-height: 0.95; letter-spacing: -0.02em; color: #ffffff; }
     body.oc-root h1.wc-title .wc-contest { color: var(--gold); }
     .wc-sub { margin: 14px auto 0; max-width: 720px; color: #f7f4ea; font-size: 20px; font-weight: 650; }
-    .wc-qualify { display: flex; justify-content: center; gap: 22px; flex-wrap: wrap; margin-top: 28px; }
-    .wc-box { width: min(100%, 280px); min-height: 250px; padding: 22px 18px 18px; text-align: center; }
+    .wc-qualify { display: flex; justify-content: center; align-items: stretch; gap: 22px; flex-wrap: wrap; margin-top: 28px; }
+    .wc-box { width: min(100%, 400px); padding: 22px 18px 16px; text-align: center; }
     .wc-box-setters { background: var(--gold); color: var(--gold-ink); }
-    .wc-box-closers { background: #10243f; color: #f7f4ea; border: 2px solid #e0c36a; }
+    .wc-box-closers { background: #10243f; color: #f7f4ea; border: 2px solid #e2b14a; }
     .wc-box-kicker { margin: 0; font-size: 13px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
     .wc-box-setters .wc-box-kicker { color: #10233f; }
     .wc-box-closers .wc-box-kicker { color: var(--gold); }
@@ -210,7 +211,7 @@ __NAV_CSS__
     .wc-legend { margin: 0 0 12px; color: #c5d0de; font-size: 14px; font-weight: 650; }
     .wc-list { display: flex; flex-direction: column; gap: 12px; }
     .wc-card { background: #10243f; border: 1px solid #2c5270; border-radius: 16px; padding: 14px 16px 12px; }
-    .wc-card.is-qualified { border-color: var(--gold); box-shadow: inset 0 0 0 1px rgba(240, 193, 75, 0.45); }
+    .wc-card.is-qualified { border-color: #e2b14a; box-shadow: inset 0 0 0 1px #e2b14a; }
     .wc-card-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
     body.oc-root .wc-card h3 { margin: 0; color: #ffffff; font-size: 20px; }
     .wc-mark { flex: 0 0 auto; background: var(--gold); color: #071526; font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; border-radius: 999px; padding: 4px 8px; }
@@ -222,6 +223,14 @@ __NAV_CSS__
     .wc-of, .wc-avg { margin: 6px 0 0; color: #d5deea; font-size: 14px; font-weight: 650; }
     .wc-empty { background: rgba(7, 21, 38, 0.72); border: 1px dashed #2c5270; border-radius: 16px; padding: 22px 16px; color: #ffe08a; font-weight: 700; }
     #asOf { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    @media (max-width: 480px) {
+      .wc-sun { display: none; }
+      body.oc-root h1.wc-title { font-size: 48px; }
+      .wc-hero { padding: 18px 14px 22px; min-height: 0; }
+      .wc-hero-top { flex-wrap: wrap; }
+      .wc-conference { text-align: left; letter-spacing: 0.08em; }
+      .wc-kicker { letter-spacing: 0.12em; }
+    }
   </style>
 </head>
 <body data-oc-native-filters="1">

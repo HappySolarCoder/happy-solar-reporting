@@ -131,4 +131,23 @@ assert.equal(below.people[0].qualified, false);
 assert.equal(below.people[0].monthlyOnPace, false);
 assert.equal(below.people[0].monthlyAvg, (38 * 31) / 93);
 
+const oneDemo = WC.buildSetters({
+  today: "2026-12-02",
+  demos: { Hill: 1 },
+  roster: [{ name: "Bo Hill", setterLastName: "Hill" }],
+});
+assert.equal(oneDemo.people[0].total, 1);
+assert.equal(oneDemo.people[0].unit, "demo");
+assert.equal(WC.countUnit(1, "demo", "demos"), "demo");
+assert.equal(WC.countUnit(2, "demo", "demos"), "demos");
+
+const oneSale = WC.buildClosers({
+  today: "2026-12-02",
+  sales: { "Casey Lane": 1 },
+});
+assert.equal(oneSale.people[0].total, 1);
+assert.equal(oneSale.people[0].unit, "sale");
+assert.equal(WC.countUnit(1, "sale", "sales"), "sale");
+assert.equal(WC.countUnit(33, "sale", "sales"), "sales");
+
 console.log("winter contest rules ok");

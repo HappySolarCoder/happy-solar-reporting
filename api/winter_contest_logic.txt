@@ -90,6 +90,10 @@ var WinterContest = (function () {
     return map;
   }
 
+  function countUnit(total, singular, plural) {
+    return total === 1 ? singular : plural;
+  }
+
   function pace(total, goal, monthlyGoal, elapsed) {
     var avg = monthlyAverage(total, elapsed);
     return {
@@ -136,7 +140,7 @@ var WinterContest = (function () {
       var row = pace(total, SETTER_GOAL, SETTER_MONTHLY, elapsed);
       row.name = matches.length === 1 ? matches[0] : label;
       row.lastName = label;
-      row.unit = "demos";
+      row.unit = countUnit(total, "demo", "demos");
       row.sharedNames = matches.length > 1 ? matches.slice() : [];
       row.nameSource = matches.length === 1 ? "roster" : matches.length > 1 ? "shared" : "last_name";
       people.push(row);
@@ -165,7 +169,7 @@ var WinterContest = (function () {
       var label = cleanLabel(owner);
       var row = pace(total, CLOSER_GOAL, CLOSER_MONTHLY, elapsed);
       row.name = label;
-      row.unit = "sales";
+      row.unit = countUnit(total, "sale", "sales");
       row.sharedNames = [];
       row.nameSource = "owner";
       people.push(row);
@@ -190,6 +194,7 @@ var WinterContest = (function () {
     CLOSER_MONTHLY: CLOSER_MONTHLY,
     elapsedInclusiveDays: elapsedInclusiveDays,
     monthlyAverage: monthlyAverage,
+    countUnit: countUnit,
     buildSetters: buildSetters,
     buildClosers: buildClosers,
   };

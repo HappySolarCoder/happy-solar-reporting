@@ -2,7 +2,7 @@
 
 """Vercel Python function: /api/metrics/diamond_opp_list
 
-One Diamond opportunity per row. The population is opportunities_created
+One Diamond person per row (their Sold opportunity, else their newest). The population is opportunities_created
 with pipeline_scope=all, then created_rows() from diamond_sweeper: Sweeper/
 Rehash Last Name equals Diamond, case-insensitive. The Sweeper pipeline is
 then dropped in this list only, matched by its GHL pipeline id or the
@@ -344,6 +344,35 @@ def is_sweeper_pipeline(row: dict | None, opp: dict | None, names: dict[str, str
     return normalize_pipeline_name(pipeline_label(row, opp, names)) == SWEEPER_PIPELINE_NAME
 
 
+def _is_sold_stage(row: dict[str, Any]) -> bool:
+    return compact(row.get("pipelineStage")).lower() == "sold"
+
+
+def one_row_per_person(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep one row for each person (GHL contact).
+
+    A contact can have more than one opportunity, for example an old Rochester
+    one and a newer Rehash one, and the person's name then showed twice. Keep
+    the Sold opportunity when there is one, otherwise the most recently created
+    one. A row without a contact id is never merged.
+    """
+    best: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        contact_id = compact(row.get("contactId"))
+        if not contact_id:
+            continue
+        current = best.get(contact_id)
+        if current is None:
+            best[contact_id] = row
+            continue
+        challenger = (_is_sold_stage(row), str(row.get("createdAt") or ""), str(row.get("opportunityId") or ""))
+        incumbent = (_is_sold_stage(current), str(current.get("createdAt") or ""), str(current.get("opportunityId") or ""))
+        if challenger > incumbent:
+            best[contact_id] = row
+    kept = {id(row) for row in best.values()}
+    return [row for row in rows if not compact(row.get("contactId")) or id(row) in kept]
+
+
 def _sort_key(row: dict[str, Any]) -> tuple[bool, float, str]:
     """Appointment time, latest first. No appointment sorts last."""
     moment = as_datetime(row.get("appointmentAtIso"))
@@ -424,6 +453,7 @@ def compute_diamond_opp_list(
         if include_phones:
             item["phone"] = contact_phone(contact)
         rows.append(item)
+    rows = one_row_per_person(rows)
     rows.sort(key=_sort_key)
     return {
         "metric": "diamond_opp_list",
@@ -464,8 +494,10 @@ def compute_diamond_opp_list(
                 "the created row when the directory has none."
             ),
             "opps_created": (
-                "len(rows) is Diamond opportunities in this window except the Sweeper "
-                "pipeline. Diamond Sweeper opps_created still includes that pipeline."
+                "len(rows) is Diamond people in this window, one row each, except the Sweeper "
+                "pipeline. A person with more than one opportunity shows once, on the Sold "
+                "opportunity if there is one, otherwise the newest. Diamond Sweeper "
+                "opps_created still includes every opportunity and the Sweeper pipeline."
             ),
             "deleted_opps": (
                 "Deleted opportunities are not in ghl_opportunities_v2, so a deleted opp "

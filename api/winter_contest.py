@@ -285,7 +285,7 @@ __NAV_CSS__
       __PALM_RIGHT__
       <div class="wc-hero-top">
         <div class="wc-brand">__SMILE__<span>Happy Solar</span></div>
-        <p class="wc-conference">Leaders Conference · Scottsdale 2026</p>
+        <p class="wc-conference">Leaders Conference · Caribbean</p>
       </div>
       <div class="wc-hero-copy">
         <p class="wc-kicker">Nov 23 – Feb 23</p>

@@ -170,14 +170,14 @@ __NAV_CSS__
     .wc-hero {
       position: relative;
       overflow: hidden;
-      min-height: 560px;
+      min-height: 760px;
       padding: 28px 36px 46px;
       background:
         radial-gradient(circle at 78% 108%, rgba(26, 166, 184, 0.45) 0 16%, rgba(26, 166, 184, 0) 17%),
         radial-gradient(circle at 12% 100%, rgba(14, 120, 132, 0.4) 0 12%, rgba(14, 120, 132, 0) 13%),
         linear-gradient(180deg, #071526 0%, #0c2344 58%, #0e3c55 100%);
     }
-    .wc-sun { position: absolute; right: 4%; top: 72px; width: 150px; height: 150px; color: #e2b14a; opacity: 1; pointer-events: none; z-index: 0; }
+    .wc-sun { position: absolute; right: 28px; top: 96px; width: 180px; height: 180px; color: #e2b14a; opacity: 1; pointer-events: none; z-index: 0; }
     .wc-palm { position: absolute; bottom: -8px; width: 210px; height: 280px; color: #0e6e78; opacity: 0.95; }
     .wc-palm.left { left: -20px; transform: scaleX(-1); }
     .wc-palm.right { right: -12px; color: #1493a4; }
@@ -192,17 +192,17 @@ __NAV_CSS__
     body.oc-root h1.wc-title .wc-contest { color: var(--gold); }
     .wc-sub { margin: 14px auto 0; max-width: 720px; color: #f7f4ea; font-size: 20px; font-weight: 650; }
     .wc-qualify { display: flex; justify-content: center; align-items: stretch; gap: 22px; flex-wrap: wrap; margin-top: 28px; }
-    .wc-box { width: min(100%, 400px); padding: 22px 18px 16px; text-align: center; }
+    .wc-box { width: min(100%, 400px); min-height: 367px; padding: 28px 24px; text-align: center; display: flex; flex-direction: column; justify-content: space-evenly; align-items: center; border: 2px solid transparent; }
     .wc-box-setters { background: var(--gold); color: var(--gold-ink); }
-    .wc-box-closers { background: #10243f; color: #f7f4ea; border: 2px solid #e2b14a; }
+    .wc-box-closers { background: #10243f; color: #f7f4ea; border-color: #e2b14a; }
     .wc-box-kicker { margin: 0; font-size: 13px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
     .wc-box-setters .wc-box-kicker { color: #10233f; }
     .wc-box-closers .wc-box-kicker { color: var(--gold); }
-    .wc-box-num { margin: 12px 0 0; font-family: Georgia, "Iowan Old Style", Palatino, serif; font-size: 92px; font-weight: 700; line-height: 0.9; }
+    .wc-box-num { margin: 0; font-family: Georgia, "Iowan Old Style", Palatino, serif; font-size: 92px; font-weight: 700; line-height: 0.9; }
     .wc-box-setters .wc-box-num { color: #071526; }
     .wc-box-closers .wc-box-num { color: var(--gold); }
-    .wc-box-line { margin: 8px 0 0; font-size: 16px; font-weight: 750; }
-    .wc-box-total { margin: 8px 0 0; font-size: 15px; font-weight: 650; }
+    .wc-box-line { margin: 0; font-size: 16px; font-weight: 750; }
+    .wc-box-total { margin: 0; font-size: 15px; font-weight: 650; }
     .wc-box-closers .wc-box-total { color: #c5d0de; }
     .wc-status, .wc-note { position: relative; z-index: 1; margin: 18px 28px 0; color: #d5deea; font-size: 15px; font-weight: 650; }
     .wc-status.alert, .wc-note { color: #ffe08a; }

@@ -192,7 +192,7 @@ class FrozenCycleLinkTests(unittest.TestCase):
 
 
 class PopulationTests(unittest.TestCase):
-    def test_row_count_equals_sweeper_opps_created_for_the_same_range(self):
+    def test_one_row_per_person_while_sweeper_still_counts_every_opp(self):
         seen = {}
 
         def fake_created(db, contract, **kwargs):
@@ -220,9 +220,11 @@ class PopulationTests(unittest.TestCase):
         self.assertEqual(seen["pipeline_scope"], "all")
         self.assertEqual(seen["start"], "2026-10-01")
         self.assertEqual(seen["end"], "2026-10-15")
-        self.assertEqual(listing["row_count"], sweeper_out["opps_created"])
-        self.assertEqual(len(listing["rows"]), sweeper_out["opps_created"])
-        self.assertEqual([row["opportunityId"] for row in listing["rows"]], ["o-late", "o-early"])
+        # Ada has two opportunities. Diamond Sweeper still counts both; the list shows her once.
+        self.assertEqual(sweeper_out["opps_created"], 2)
+        self.assertEqual(listing["row_count"], 1)
+        self.assertEqual(len(listing["rows"]), 1)
+        self.assertEqual([row["opportunityId"] for row in listing["rows"]], ["o-late"])
         self.assertNotIn("o-deleted-within-10-min", [row["opportunityId"] for row in listing["rows"]])
         self.assertEqual(listing["rows"][0]["name"], "Ada Lovelace")
         self.assertEqual(listing["rows"][0]["appointmentOutcome"], "Demo-Negotiating · Sit")
@@ -230,9 +232,6 @@ class PopulationTests(unittest.TestCase):
         self.assertEqual(listing["rows"][0]["appointmentAt"], "Oct 2, 2026, 2:30 PM ET")
         self.assertEqual(listing["rows"][0]["appointmentAtIso"], "2026-10-02T18:30:00Z")
         self.assertEqual(listing["rows"][0]["pipeline"], "Virtual")
-        self.assertEqual(listing["rows"][1]["appointmentAt"], "")
-        self.assertEqual(listing["rows"][1]["appointmentAtIso"], "")
-        self.assertEqual(listing["rows"][1]["pipeline"], "Rehash")
         self.assertEqual(
             listing["rows"][0]["opportunityUrl"],
             "https://app.gohighlevel.com/v2/location/"
@@ -610,6 +609,43 @@ class PopulationTests(unittest.TestCase):
         self.assertNotIn(PHONE, json.dumps(hidden))
 
 
+class OneRowPerPersonTests(unittest.TestCase):
+    def _row(self, opp, contact, stage, created):
+        return {"opportunityId": opp, "contactId": contact, "pipelineStage": stage, "createdAt": created, "name": contact}
+
+    def test_newest_opportunity_is_kept(self):
+        rows = [
+            self._row("old", "c1", "Rescheduled", "2026-06-08T10:00:00Z"),
+            self._row("new", "c1", "Rehash Attempt 1", "2026-11-12T10:00:00Z"),
+            self._row("solo", "c2", "Demo", "2026-10-01T10:00:00Z"),
+        ]
+        out = metrics.one_row_per_person(rows)
+        self.assertEqual([r["opportunityId"] for r in out], ["new", "solo"])
+
+    def test_sold_opportunity_wins_over_a_newer_one(self):
+        rows = [
+            self._row("sold", "c1", "Sold", "2026-01-26T10:00:00Z"),
+            self._row("newer", "c1", "Rehash Attempt 1", "2026-11-12T10:00:00Z"),
+        ]
+        out = metrics.one_row_per_person(rows)
+        self.assertEqual([r["opportunityId"] for r in out], ["sold"])
+
+    def test_rows_without_a_contact_id_are_never_merged(self):
+        rows = [
+            self._row("a", "", "Demo", "2026-10-01T10:00:00Z"),
+            self._row("b", "", "Demo", "2026-10-02T10:00:00Z"),
+        ]
+        self.assertEqual(len(metrics.one_row_per_person(rows)), 2)
+
+    def test_order_of_the_kept_rows_is_unchanged(self):
+        rows = [
+            self._row("a1", "c1", "Demo", "2026-10-01T10:00:00Z"),
+            self._row("b1", "c2", "Demo", "2026-10-02T10:00:00Z"),
+            self._row("a2", "c1", "Demo", "2026-10-03T10:00:00Z"),
+        ]
+        self.assertEqual([r["opportunityId"] for r in metrics.one_row_per_person(rows)], ["b1", "a2"])
+
+
 class WindowTests(unittest.TestCase):
     def test_default_is_all_time_from_the_fixed_lower_bound(self):
         now = datetime(2026, 10, 17, 15, tzinfo=NY)
@@ -697,7 +733,7 @@ class RequestTests(unittest.TestCase):
         self.assertIn(("Cache-Control", metrics.SIBLING_CACHE), req.sent)
         self.assertNotIn(PHONE, body)
         payload = json.loads(body)
-        self.assertEqual(payload["row_count"], 2)
+        self.assertEqual(payload["row_count"], 1)
         self.assertFalse(payload["phones_included"])
         self.assertTrue(all("phone" not in row for row in payload["rows"]))
 

@@ -46,6 +46,7 @@ METRICS_DIR = Path(__file__).resolve().parent
 if str(METRICS_DIR) not in sys.path:
     sys.path.insert(0, str(METRICS_DIR))
 
+from closer_exclusions import assigned_user_id, is_excluded_closer
 from ghl_user_names import load_ghl_user_names
 from pipeline_scope import NON_FUNNEL_PIPELINE_IDS, is_non_funnel_pipeline, pipeline_in_scope, truthy_flag
 from lead_gen_source import inbound_source_label
@@ -812,7 +813,9 @@ def compute(db: firestore.Client, c: MetricContract, *, year: int, month: int, s
     owner_labels = {}
     for r in matching_rows.values():
         oname = resolve_owner_name(r, r.get("ownerId")) or "unassigned"
-        oname = add_casefold_count(by_owner, owner_labels, oname, empty="unassigned")
+        # created_by_owner only. Setter last name and sample row owner text stay.
+        if not is_excluded_closer(user_id=assigned_user_id(r.get("ownerId")), name=oname):
+            oname = add_casefold_count(by_owner, owner_labels, oname, empty="unassigned")
         r["owner"] = oname
         for k in ("ownerId", "assignedToName", "assignedToUserName", "assignedUserName", "ownerName", "assignedToUser"):
             r.pop(k, None)
@@ -1015,7 +1018,8 @@ def add_self_gen_rebooks(
     owner_labels: dict[str, str] = {}
     for r in rows:
         add_casefold_count(by_setter, setter_labels, r.get("setterLastName"), empty="none")
-        add_casefold_count(by_owner, owner_labels, r.get("owner"), empty="unassigned")
+        if not is_excluded_closer(user_id=assigned_user_id(r.get("ownerId")), name=r.get("owner")):
+            add_casefold_count(by_owner, owner_labels, r.get("owner"), empty="unassigned")
         r.pop("ownerId", None)
     payload["self_gen_rebooks"] = rows
     payload["self_gen_rebooks_count"] = len(rows)

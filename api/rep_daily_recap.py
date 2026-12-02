@@ -96,6 +96,7 @@ METRICS_DIR = API_DIR / "metrics"
 if str(METRICS_DIR) not in sys.path:
     sys.path.insert(0, str(METRICS_DIR))
 
+from closer_exclusions import assigned_user_id, is_excluded_closer
 from lead_gen_source import inbound_source_label
 from pipeline_scope import NON_FUNNEL_PIPELINE_IDS, is_non_funnel_pipeline
 from sit_timestamp import frozen_sit_timestamp
@@ -977,10 +978,10 @@ def build_payload(start_local: datetime, end_local_excl: datetime) -> dict[str, 
 
     # Full sales roster first so zero-day reps still have an owner card.
     for owner_id, row in rep_roster.items():
-        ensure_owner_bucket(
-            owner_id,
-            compact_str(row.get("label")) or user_names.get(owner_id) or owner_id,
-        )
+        label = compact_str(row.get("label")) or user_names.get(owner_id) or owner_id
+        if is_excluded_closer(user_id=owner_id, name=label):
+            continue
+        ensure_owner_bucket(owner_id, label)
 
     # GHL appointments by scheduled start, plus marked Sits whose frozen
     # timestamp falls on this ET day after the follow-up start moved.
@@ -999,8 +1000,11 @@ def build_payload(start_local: datetime, end_local_excl: datetime) -> dict[str, 
         if is_non_funnel_pipeline(opp.get("pipelineId")):
             return
         pipeline_id = compact_str(opp.get("pipelineId"))
-        owner_id = compact_str(opp.get("assignedTo"))
+        raw_assigned = opp.get("assignedTo")
+        owner_id = compact_str(raw_assigned)
         owner_label = resolve_owner_name(opp, owner_id, user_names) if owner_id else "Unassigned"
+        if is_excluded_closer(user_id=assigned_user_id(raw_assigned) or owner_id, name=owner_label):
+            return
         owner_key = owner_id or normalize_name_key(owner_label) or "unassigned"
         bucket = ensure_owner_bucket(owner_key, owner_label)
 
@@ -1203,6 +1207,8 @@ def build_payload(start_local: datetime, end_local_excl: datetime) -> dict[str, 
             for label, count in bucket["door_statuses"].most_common(5)
         ]
         bucket["work_total"] = bucket["appointment_total"] + bucket["powerline_dials"] + bucket["doors_knocked"]
+        if is_excluded_closer(user_id=bucket.get("owner_id"), name=bucket.get("owner_label")):
+            continue
         if owner_should_render(bucket, set(rep_roster)):
             owners.append(bucket)
 

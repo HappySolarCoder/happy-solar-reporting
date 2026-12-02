@@ -19,6 +19,7 @@ if str(_METRICS_DIR) not in sys.path:
 from google.cloud import firestore
 from google.oauth2 import service_account
 
+from closer_exclusions import assigned_user_id, is_excluded_closer
 from lead_gen_source import inbound_source_label
 from pipeline_scope import NON_FUNNEL_PIPELINE_IDS, is_non_funnel_pipeline
 
@@ -304,7 +305,9 @@ def compute(db: firestore.Client, c: MetricContract, *, year: int, month: int, s
         if is_cancelled:
             cancelled += 1
 
-        touch(owner_store, owner, is_cancelled)
+        # Owner table only. Headline counts, pipeline, setter, and detail rows stay.
+        if not is_excluded_closer(user_id=assigned_user_id(opp.get("assignedTo")), name=owner):
+            touch(owner_store, owner, is_cancelled)
         touch(pipeline_store, pipeline_name, is_cancelled)
         touch(setter_store, setter, is_cancelled)
         touch(source_store, lead_source, is_cancelled)

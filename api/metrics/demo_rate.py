@@ -50,6 +50,7 @@ METRICS_DIR = Path(__file__).resolve().parent
 if str(METRICS_DIR) not in sys.path:
     sys.path.insert(0, str(METRICS_DIR))
 
+from closer_exclusions import is_excluded_closer
 from lead_gen_source import inbound_source_label
 from pipeline_scope import NON_FUNNEL_PIPELINE_IDS, is_non_funnel_pipeline, pipeline_in_scope, truthy_flag
 from sit_timestamp import frozen_sit_timestamp
@@ -1029,10 +1030,12 @@ def build_payload(db: firestore.Client, year: int, month: int, filters: dict[str
             add_casefold_count(sit_by_setter, setter_labels, setter_s, empty="none")
         closer, closer_id, closer_email = resolve_closer(opp, closer_directory)
         if closer and closer.casefold() not in {"unassigned", "none", "unknown"}:
-            closer_label = add_casefold_count(ran_by_owner, owner_labels, closer, empty="unassigned")
-            remember_closer(closer_label, closer_id, closer_email)
-            if dispo == "Sit":
-                add_casefold_count(sit_by_owner, owner_labels, closer, empty="unassigned")
+            # Closer rows only. ran/sit totals and setter breakdowns already counted.
+            if not is_excluded_closer(user_id=closer_id, name=closer):
+                closer_label = add_casefold_count(ran_by_owner, owner_labels, closer, empty="unassigned")
+                remember_closer(closer_label, closer_id, closer_email)
+                if dispo == "Sit":
+                    add_casefold_count(sit_by_owner, owner_labels, closer, empty="unassigned")
         by_pipeline[pname] = by_pipeline.get(pname, 0) + 1
         lead_tally = self_gen_count_label(lead, sweeper_last)
         by_lead[lead_tally] = by_lead.get(lead_tally, 0) + 1

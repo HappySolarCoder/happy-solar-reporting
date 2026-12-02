@@ -40,6 +40,7 @@ if str(_METRICS_DIR) not in sys.path:
 from google.oauth2 import service_account
 from google.cloud import firestore
 
+from closer_exclusions import assigned_user_id, is_excluded_closer
 from ghl_user_names import load_ghl_user_names
 from lead_gen_source import inbound_source_label
 from pipeline_scope import NON_FUNNEL_PIPELINE_IDS, is_non_funnel_pipeline, pipeline_in_scope, truthy_flag
@@ -545,10 +546,12 @@ def compute_sales(db: firestore.Client, contract: SalesMetricContract, *, year: 
         pname = pipeline_name_from_id(opp.get("pipelineId")) or str(opp.get("pipelineId") or "unknown")
         pipeline_counts[pname] = pipeline_counts.get(pname, 0) + 1
 
-        # Breakdown by opportunity owner (assignedTo)
+        # Breakdown by opportunity owner (assignedTo).
+        # Excluded closers stay in result, pipeline, setter, and lead source.
         owner_id = opp.get("assignedTo")
         oname = user_name_from_id(owner_id, opp) or str(owner_id or "unassigned")
-        oname = add_casefold_count(owner_counts, owner_labels, oname, empty="unassigned")
+        if not is_excluded_closer(user_id=assigned_user_id(owner_id), name=oname):
+            oname = add_casefold_count(owner_counts, owner_labels, oname, empty="unassigned")
 
         # Breakdown by Setter Last Name (custom field on contact)
         # Primary field can sometimes contain team/channel labels (e.g., Rochester/Buffalo).

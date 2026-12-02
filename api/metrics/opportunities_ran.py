@@ -37,6 +37,7 @@ if str(_METRICS_DIR) not in sys.path:
 from google.oauth2 import service_account
 from google.cloud import firestore
 
+from closer_exclusions import assigned_user_id, is_excluded_closer
 from ghl_user_names import load_ghl_user_names
 from lead_gen_source import inbound_source_label
 from pipeline_scope import NON_FUNNEL_PIPELINE_IDS, is_non_funnel_pipeline, pipeline_in_scope, truthy_flag
@@ -580,7 +581,9 @@ def compute(db: firestore.Client, c: MetricContract, *, year: int, month: int, s
     owner_labels = {}
     for r in matching_rows.values():
         oname = resolve_owner_name(r, r.get("ownerId")) or "unassigned"
-        oname = add_casefold_count(by_owner, owner_labels, oname, empty="unassigned")
+        # Owner rollup only. Sample rows keep r["owner"] for opportunity attribution.
+        if not is_excluded_closer(user_id=assigned_user_id(r.get("ownerId")), name=oname):
+            oname = add_casefold_count(by_owner, owner_labels, oname, empty="unassigned")
         r["owner"] = oname
         for k in ("ownerId", "assignedToName", "assignedToUserName", "assignedUserName", "ownerName", "assignedToUser"):
             r.pop(k, None)

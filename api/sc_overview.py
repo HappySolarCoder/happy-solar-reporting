@@ -46,6 +46,7 @@ METRICS_DIR = API_DIR / "metrics"
 if str(METRICS_DIR) not in sys.path:
     sys.path.insert(0, str(METRICS_DIR))
 
+from closer_exclusions import assigned_user_id, is_excluded_closer
 from lead_gen_source import is_inbound_lead_source
 from pipeline_scope import NON_FUNNEL_PIPELINE_IDS, is_non_funnel_pipeline
 from sweeper_rehash_attribution import excluded_from_self_gen, sweeper_rehash_last_name
@@ -527,17 +528,22 @@ def build_owner_directory(
             "team": row.team,
         }
         for row in rep_roster
-        if row.owner_id
+        if row.owner_id and not is_excluded_closer(user_id=row.owner_id, name=row.display_name)
     }
 
     for doc in db.collection("ghl_opportunities_v2").stream():
         opp = doc.to_dict() or {}
         if is_non_funnel_pipeline(opp.get("pipelineId")):
             continue
-        owner_id = compact_str(opp.get("assignedTo"))
+        raw_assigned = opp.get("assignedTo")
+        owner_id = compact_str(raw_assigned)
         if not owner_id:
             continue
         existing = owners.get(owner_id)
+        label = existing["label"] if existing else resolve_owner_name(opp, owner_id, user_names)
+        if is_excluded_closer(user_id=assigned_user_id(raw_assigned) or owner_id, name=label):
+            owners.pop(owner_id, None)
+            continue
         if existing:
             if not existing.get("team"):
                 existing["team"] = normalize_team(
@@ -549,7 +555,7 @@ def build_owner_directory(
             continue
         owners[owner_id] = {
             "value": owner_id,
-            "label": resolve_owner_name(opp, owner_id, user_names),
+            "label": label,
             "team": normalize_team(
                 opp.get("team")
                 or opp.get("assignedTeam")

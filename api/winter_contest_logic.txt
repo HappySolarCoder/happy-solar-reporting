@@ -132,17 +132,23 @@ var WinterContest = (function () {
     var names = rosterByLastName(input.roster);
     var people = [];
     var demos = input.demos || {};
+    // Demos are FMAs only. The FMA roster (setter last names) is the only
+    // allowlist. Without it nobody can be told apart from a closer, so the
+    // board stays empty instead of guessing.
+    var fmaOnly = !input.rosterUnavailable;
     Object.keys(demos).forEach(function (last) {
+      if (!fmaOnly) return;
       var total = positiveCount(demos[last]);
       if (!total || blankBucket(last)) return;
       var label = cleanLabel(last);
       var matches = names[normKey(label)] || [];
+      if (!matches.length) return;
       var row = pace(total, SETTER_GOAL, SETTER_MONTHLY, elapsed);
       row.name = matches.length === 1 ? matches[0] : label;
       row.lastName = label;
       row.unit = countUnit(total, "demo", "demos");
       row.sharedNames = matches.length > 1 ? matches.slice() : [];
-      row.nameSource = matches.length === 1 ? "roster" : matches.length > 1 ? "shared" : "last_name";
+      row.nameSource = matches.length === 1 ? "roster" : "shared";
       people.push(row);
     });
     return {
@@ -154,6 +160,7 @@ var WinterContest = (function () {
       unit: "demos",
       avgReason: avgReason(elapsed),
       rosterUnavailable: Boolean(input.rosterUnavailable),
+      fmaOnly: true,
       bonusesApplied: false,
     };
   }

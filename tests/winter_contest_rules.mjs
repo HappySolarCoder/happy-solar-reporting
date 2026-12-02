@@ -46,7 +46,8 @@ const setters = WC.buildSetters({
   recruitCredits: [{ name: "Bo Hill", demos: 5 }],
 });
 assert.equal(setters.bonusesApplied, false);
-assert.equal(setters.people.length, 3);
+assert.equal(setters.fmaOnly, true);
+assert.equal(setters.people.length, 2);
 assert.equal(setters.people[0].name, "Ada OConnell");
 assert.equal(setters.people[0].total, 39);
 assert.equal(setters.people[0].qualified, true);
@@ -58,9 +59,8 @@ assert.equal(setters.people[1].total, 10);
 assert.equal(setters.people[1].qualified, false);
 assert.equal(setters.people[1].monthlyAvg, 31);
 assert.equal(setters.people[1].monthlyOnPace, true);
-assert.equal(setters.people[2].name, "hillman");
-assert.equal(setters.people[2].total, 4);
-assert.equal(setters.people.map((row) => row.total).reduce((a, b) => a + b, 0), 53);
+// "hillman" is not on the FMA roster, so its demos are not shown.
+assert.equal(setters.people.map((row) => row.total).reduce((a, b) => a + b, 0), 49);
 
 const shared = WC.buildSetters({
   today: "2027-02-23",
@@ -96,8 +96,15 @@ const missingRoster = WC.buildSetters({
   rosterUnavailable: true,
 });
 assert.equal(missingRoster.rosterUnavailable, true);
-assert.equal(missingRoster.people[0].name, "Nguyen");
-assert.equal(missingRoster.people[0].nameSource, "last_name");
+assert.equal(missingRoster.people.length, 0);
+
+const closerOnly = WC.buildSetters({
+  today: "2026-12-02",
+  demos: { Hill: 3, Lane: 7 },
+  roster: [{ name: "Bo Hill", setterLastName: "Hill" }],
+});
+assert.equal(closerOnly.people.length, 1);
+assert.equal(closerOnly.people[0].name, "Bo Hill");
 
 const closers = WC.buildClosers({
   today: "2027-02-23",

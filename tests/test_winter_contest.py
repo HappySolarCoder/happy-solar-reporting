@@ -269,7 +269,7 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("@", text)
         self.assertNotRegex(text, r"(?i)\b(phone|street)\b")
         self.assertIn("Extra credit", text)
-        self.assertIn("0.5 per efficiency sale · 1 per recruit", re.sub(r"\s+", " ", text))
+        self.assertIn("0.5 per efficiency sale · 1 recruit = 5 demos", re.sub(r"\s+", " ", text))
         self.assertIn("Counted here only. Not added to the totals below.", text)
         self.assertIn("FMAs only", text)
         self.assertNotRegex(text, r"(?i)bonus")

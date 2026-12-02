@@ -223,6 +223,7 @@ __NAV_CSS__
     .wc-extra { position: relative; z-index: 1; width: min(100%, 822px); margin: 22px auto 0; padding: 16px 24px; text-align: center; border: 2px solid #e2b14a; background: rgba(16, 36, 63, 0.92); color: #f7f4ea; }
     .wc-extra-kicker { margin: 0; color: var(--gold); font-size: 13px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
     .wc-extra-line { margin: 8px 0 0; font-family: Georgia, "Iowan Old Style", Palatino, serif; font-size: 26px; font-weight: 700; line-height: 1.2; }
+    .wc-extra-chunk { white-space: nowrap; }
     .wc-extra-line b { color: var(--gold); }
     .wc-extra-note { margin: 8px 0 0; color: #c5d0de; font-size: 14px; font-weight: 650; }
     .wc-status, .wc-note { position: relative; z-index: 1; margin: 18px 28px 0; color: #d5deea; font-size: 15px; font-weight: 650; }
@@ -307,7 +308,7 @@ __NAV_CSS__
       </div>
       <div class="wc-extra">
         <p class="wc-extra-kicker">Extra credit</p>
-        <p class="wc-extra-line"><b>0.5</b> per efficiency sale · <b>1</b> per recruit</p>
+        <p class="wc-extra-line"><span class="wc-extra-chunk"><b>0.5</b> per efficiency sale</span> · <span class="wc-extra-chunk"><b>1</b> recruit = <b>5</b> demos</span></p>
         <p class="wc-extra-note">Counted here only. Not added to the totals below. Demos are FMAs only.</p>
       </div>
     </header>

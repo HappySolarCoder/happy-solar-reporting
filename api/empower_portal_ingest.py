@@ -383,14 +383,21 @@ class handler(BaseHTTPRequestHandler):
         try:
             db = get_db()
             result = upsert_snapshot(db, cleaned)
-        except Exception:
+        except Exception as exc:
+            # Type and first line only, so runtime logs show the cause. No payload or env.
+            print(
+                f"empower_portal_ingest warehouse_unavailable {type(exc).__name__}: "
+                f"{str(exc).splitlines()[0][:300] if str(exc) else ''}",
+                file=sys.stderr,
+            )
             write_json(self, 500, {"ok": False, "error": "warehouse_unavailable"})
             return
         try:
             from empower_ghl_sync import after_ingest
 
             result.update(after_ingest(db, cleaned, matches))
-        except Exception:
+        except Exception as exc:
+            print(f"empower_portal_ingest after_ingest skipped {type(exc).__name__}", file=sys.stderr)
             result["tracking"] = "skipped"
         write_json(self, 200, result)
 

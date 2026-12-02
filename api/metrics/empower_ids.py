@@ -43,7 +43,8 @@ OWNER_USER_IDS = {
     "rep": USER_TYLER,
 }
 
-# Position is the pipeline order. Shadow sync must not write pipelineStageId.
+# Position is the pipeline order, 0 through 19. A forward stage move may send
+# pipelineStageId only when EMPOWER_FORWARD_STAGE_MOVES is the string "true".
 GHL_STAGES = (
     ("Portal Creation Needed", "81524518-3f46-4944-91e1-bfea838ec3a0"),
     ("Income Documents Needed", "9f3fb3d0-ddfa-48b9-a12c-c7309997f41f"),
@@ -71,7 +72,8 @@ GHL_STAGE_INDEX = {stage_id: index for index, (_name, stage_id) in enumerate(GHL
 GHL_STAGE_NAME = {stage_id: name for name, stage_id in GHL_STAGES}
 GHL_STAGE_ID_BY_NAME = {name: stage_id for name, stage_id in GHL_STAGES}
 
-# NYHEP step -> minimum GHL stage position. Used for lag, not for moving opps.
+# NYHEP step -> GHL stage position. Final Project Submission and Install Started
+# both stay on Install Scheduled (position 14). That mapping is kept.
 NYHEP_STAGE_POS = {
     "Create an Enrollment": 0,
     "Contractor Assignment": 3,
@@ -93,6 +95,8 @@ NYHEP_STAGE_POS = {
 }
 
 FIELD_ENROLLMENT_ID = "Anddcx3E00WOhrNyD9mX"
+# Already set on some Empower+ opportunities. The NYHEP sync must not write it.
+FIELD_EMPOWER_YES = "2RWH7mHStfeZG6Um6Po5"
 FIELD_PROGRAM = "r0Ku4yXPNmUMjbj9DXpq"
 FIELD_STEP = "T9eP2boFDKqp7sHecIes"
 FIELD_STEP_STATUS = "km1ObkgiiCJLg8U6WUby"

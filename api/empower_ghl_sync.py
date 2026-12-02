@@ -1,21 +1,29 @@
 # -*- coding: utf-8 -*-
 
-"""Fields-only Empower+ shadow sync.
+"""Empower+ shadow sync for linked opportunities.
 
-Phase 3 writes NYHEP custom fields onto linked opportunities. It never sends
-pipelineStageId. Auto-create stays off unless EMPOWER_AUTO_CREATE_OPPS is the
-string "true". Created opportunities are posted to GoHighLevel only. They are
-not inserted into ghl_opportunities_v2, so this path does not feed funnel counts.
-The pipeline-id exclusion for those counts is a separate change.
+Writes the allowed NYHEP custom fields onto linked open Empower+ opportunities.
+pipelineStageId is sent on that same PUT only when EMPOWER_FORWARD_STAGE_MOVES
+is the string "true" and the mapped portal step is further along than the
+opportunity's current stage. Moves are forward only. An equal or later GHL
+stage is left where it is.
+
+Auto-create stays off unless EMPOWER_AUTO_CREATE_OPPS is the string "true".
+Created opportunities are posted to GoHighLevel only. They are not inserted
+into ghl_opportunities_v2, so this path does not feed funnel counts.
 
 dry_run plans the writes and does not call GHL or Firestore.
+
+Portal ingest calls this from after_ingest. That path performs GoHighLevel
+writes only when EMPOWER_SHADOW_SYNC_ON_INGEST is the string "true" and
+GHL_API_KEY is set. Nothing on vercel.json cron runs this sync.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
@@ -26,6 +34,7 @@ from metrics.empower_ghl_events import diff_ghl_stage_events, load_open_ghl_even
 from metrics.empower_ids import (
     EMPOWER_PIPELINE_ID,
     FIELD_DUE,
+    FIELD_EMPOWER_YES,
     FIELD_ENROLLMENT_ID,
     FIELD_ENROLLMENT_STATUS,
     FIELD_LAST_SYNCED,
@@ -40,6 +49,9 @@ from metrics.empower_ids import (
     GHL_LOCATION_ID_DEFAULT,
     GHL_STAGE_EVENTS,
     GHL_STAGE_ID_BY_NAME,
+    GHL_STAGE_INDEX,
+    GHL_STAGE_NAME,
+    GHL_STAGES,
     NYHEP_STAGE_POS,
     PROGRAM_OPTIONS,
     STATUS_OPTIONS,
@@ -49,9 +61,11 @@ from metrics.empower_ids import (
 )
 from metrics.empower_linker import (
     _opp_id,
+    _stage_id,
     _text,
     custom_field_map,
     guarded_set,
+    is_empower_opp,
     load_empower_opps,
     load_links,
     match_matches_by_id,
@@ -64,6 +78,38 @@ from metrics.nyhep_stage_events import owner_side, parse_mdy
 PHOENIX = ZoneInfo("America/Phoenix")
 GHL_BASE = "https://services.leadconnectorhq.com"
 
+# PUT /opportunities/{id} customFields items use fieldValue. Confirmed on the
+# HighLevel update-opportunity operation for this host and path. field_value
+# is not the write key. Reads still accept field_value, value, fieldValue, and
+# the warehouse fieldValueString shape.
+CUSTOM_FIELD_VALUE_KEY = "fieldValue"
+
+# Allowed opportunity custom fields. Stall Flag, Step Since, and Opportunity
+# Empower+ Yes are never included, even when the portal has a value for them.
+WRITABLE_FIELD_IDS = (
+    FIELD_ENROLLMENT_ID,
+    FIELD_STEP,
+    FIELD_STEP_STATUS,
+    FIELD_LAST_SYNCED,
+    FIELD_PROGRAM,
+    FIELD_ENROLLMENT_STATUS,
+    FIELD_WITH,
+    FIELD_TRADE_ALLY,
+    FIELD_DUE,
+)
+WRITABLE_FIELDS = frozenset(WRITABLE_FIELD_IDS)
+NEVER_WRITE_FIELD_IDS = frozenset({FIELD_STALL, FIELD_STEP_SINCE, FIELD_EMPOWER_YES})
+PUT_BODY_KEYS = frozenset({"customFields", "pipelineStageId"})
+
+# Comfort Home enrollment that is linked to an Empower+ opportunity. This sync
+# must not move it or write its fields. Program text is also checked.
+HELD_ENROLLMENT_IDS = frozenset({"1176564"})
+HELD_OPP_IDS = frozenset({"JKz9f2thfRtVeXtFGA4y"})
+
+# Both portal steps stay on Install Scheduled. The plan always shows this flag.
+COLLAPSED_STAGE_STEPS = ("Final Project Submission", "Install Started")
+COLLAPSED_STAGE_NAME = "Install Scheduled"
+
 
 def auto_create_enabled() -> bool:
     return _text(os.environ.get("EMPOWER_AUTO_CREATE_OPPS")).lower() == "true"
@@ -71,6 +117,11 @@ def auto_create_enabled() -> bool:
 
 def shadow_on_ingest() -> bool:
     return _text(os.environ.get("EMPOWER_SHADOW_SYNC_ON_INGEST")).lower() == "true"
+
+
+def forward_stage_moves_enabled() -> bool:
+    """True only when EMPOWER_FORWARD_STAGE_MOVES is the string "true"."""
+    return _text(os.environ.get("EMPOWER_FORWARD_STAGE_MOVES")).lower() == "true"
 
 
 def program_option(project: dict) -> str:
@@ -106,13 +157,31 @@ def with_option(project: dict, event: dict | None) -> str:
 
 
 def _iso_day(value: object) -> str:
+    """YYYY-MM-DD, or empty when the value is not a real calendar date."""
     if hasattr(value, "isoformat") and not isinstance(value, str):
-        return value.isoformat()[:10]
+        text = str(value.isoformat())[:10]
+    else:
+        text = _text(value)
+        if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+            text = text[:10]
+        else:
+            parsed = parse_mdy(text)
+            text = parsed.isoformat() if parsed else ""
+    if len(text) != 10:
+        return ""
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return ""
+    return text
+
+
+def _put_field(fields: dict[str, str], field_id: str, value: object) -> None:
+    if field_id not in WRITABLE_FIELDS or field_id in NEVER_WRITE_FIELD_IDS:
+        return
     text = _text(value)
-    if len(text) >= 10 and text[4] == "-":
-        return text[:10]
-    parsed = parse_mdy(text)
-    return parsed.isoformat() if parsed else ""
+    if text:
+        fields[field_id] = text
 
 
 def desired_fields(
@@ -122,7 +191,11 @@ def desired_fields(
     stall: str,
     today,
 ) -> dict[str, str]:
-    """Field id -> value. Dates are omitted when we do not have one."""
+    """Allowed field id -> value. Empty values are omitted.
+
+    stall is ignored. Stall Flag and Step Since are never written.
+    """
+    del stall
     status = _text(project.get("status"))
     if status.lower() == "open":
         status = "Open"
@@ -133,51 +206,171 @@ def desired_fields(
     program = program_option(project)
     trade = trade_ally_option(project)
     who = with_option(project, event)
-    fields = {
-        FIELD_ENROLLMENT_ID: _text(project.get("id")),
-        FIELD_STEP: _text(project.get("step")),
-        FIELD_STEP_STATUS: _text(project.get("stepStatus") or project.get("step_status")),
-        FIELD_LAST_SYNCED: today.isoformat(),
-        FIELD_STALL: stall,
-    }
-    if program in PROGRAM_OPTIONS:
-        fields[FIELD_PROGRAM] = program
+    fields: dict[str, str] = {}
+    _put_field(fields, FIELD_ENROLLMENT_ID, project.get("id"))
+    _put_field(fields, FIELD_STEP, project.get("step"))
+    _put_field(fields, FIELD_STEP_STATUS, project.get("stepStatus") or project.get("step_status"))
+    _put_field(fields, FIELD_LAST_SYNCED, today.isoformat())
+    if program in PROGRAM_OPTIONS and program not in {"Comfort Home", "REA"}:
+        _put_field(fields, FIELD_PROGRAM, program)
     if status in STATUS_OPTIONS:
-        fields[FIELD_ENROLLMENT_STATUS] = status
+        _put_field(fields, FIELD_ENROLLMENT_STATUS, status)
     if who in WITH_OPTIONS:
-        fields[FIELD_WITH] = who
+        _put_field(fields, FIELD_WITH, who)
     if trade in TRADE_OPTIONS:
-        fields[FIELD_TRADE_ALLY] = trade
-    due = _iso_day(project.get("due"))
-    if due:
-        fields[FIELD_DUE] = due
-    since = _iso_day((event or {}).get("first_seen_at"))
-    if since:
-        fields[FIELD_STEP_SINCE] = since
+        _put_field(fields, FIELD_TRADE_ALLY, trade)
+    _put_field(fields, FIELD_DUE, _iso_day(project.get("due")))
     return fields
+
+
+def _values_match(field_id: str, previous: str, desired: str) -> bool:
+    if previous == desired:
+        return True
+    if field_id in {FIELD_DUE, FIELD_LAST_SYNCED}:
+        left = _iso_day(previous)
+        right = _iso_day(desired)
+        return bool(left) and left == right
+    return False
 
 
 def changed_custom_fields(current: dict[str, str], desired: dict[str, str]) -> list[dict[str, str]]:
     changes = []
-    for field_id, value in desired.items():
-        previous = "" if current.get(field_id) is None else str(current.get(field_id)).strip()
-        if previous == str(value).strip():
+    for field_id in WRITABLE_FIELD_IDS:
+        if field_id in NEVER_WRITE_FIELD_IDS or field_id not in desired:
             continue
-        changes.append({"id": field_id, "field_value": value})
+        value = _text(desired.get(field_id))
+        if not value:
+            continue
+        previous = "" if current.get(field_id) is None else str(current.get(field_id)).strip()
+        if _values_match(field_id, previous, value):
+            continue
+        changes.append({"id": field_id, CUSTOM_FIELD_VALUE_KEY: value})
     return changes
 
 
-def mapped_stage_id(step: str) -> str:
-    """Used only when auto-create is explicitly enabled. Shadow puts do not send it."""
-    pos = NYHEP_STAGE_POS.get(_text(step))
-    if pos is None:
-        return ""
-    for name, stage_id in GHL_STAGE_ID_BY_NAME.items():
-        from metrics.empower_ids import GHL_STAGES
+def opportunity_put_body(changes: list[dict], stage_id: str) -> dict:
+    """Body for PUT /opportunities/{id}. Only allowed fields and a forward stage."""
+    fields = []
+    for row in changes:
+        if not isinstance(row, dict):
+            continue
+        field_id = _text(row.get("id"))
+        value = _text(row.get(CUSTOM_FIELD_VALUE_KEY))
+        if field_id not in WRITABLE_FIELDS or field_id in NEVER_WRITE_FIELD_IDS or not value:
+            continue
+        fields.append({"id": field_id, CUSTOM_FIELD_VALUE_KEY: value})
+    body: dict = {}
+    if fields:
+        body["customFields"] = fields
+    if stage_id:
+        body["pipelineStageId"] = stage_id
+    return {key: body[key] for key in body if key in PUT_BODY_KEYS}
 
-        if GHL_STAGES[pos][0] == name:
-            return stage_id
+
+def mapped_stage_id(step: str) -> str:
+    """GHL stage id for a portal step. Empty when the step is not in the map."""
+    pos = NYHEP_STAGE_POS.get(_text(step))
+    if not isinstance(pos, int) or pos < 0 or pos >= len(GHL_STAGES):
+        return ""
+    return GHL_STAGES[pos][1]
+
+
+def _portal_open(project: dict) -> bool:
+    return _text(project.get("status")).lower() in {"open", "active", ""}
+
+
+def _pipeline_id_mismatch(opp: dict) -> bool:
+    """True when the opportunity names a pipeline that is not Empower+."""
+    return bool(_text(opp.get("pipelineId") or opp.get("pipeline_id"))) and not is_empower_opp(opp)
+
+
+def _hold_reason(project: dict, opp: dict | None = None) -> str:
+    """Comfort Home, REA, and the held enrollment/opp are not written."""
+    if _text(project.get("id")) in HELD_ENROLLMENT_IDS:
+        return "held_enrollment"
+    if opp is not None and _opp_id(opp) in HELD_OPP_IDS:
+        return "held_opp"
+    program = program_option(project)
+    if program == "Comfort Home":
+        return "comfort_home"
+    if program == "REA":
+        return "rea"
     return ""
+
+
+def _stage_hold(project: dict, opp: dict | None, reason: str) -> dict:
+    step = _text(project.get("step"))
+    mapped_id = mapped_stage_id(step)
+    current_id = _stage_id(opp) if isinstance(opp, dict) else ""
+    return {
+        "enrollmentId": _text(project.get("id")),
+        "oppId": _opp_id(opp) if isinstance(opp, dict) else "",
+        "reason": reason,
+        "currentStage": GHL_STAGE_NAME.get(current_id, ""),
+        "mappedStage": GHL_STAGE_NAME.get(mapped_id, ""),
+    }
+
+
+def forward_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
+    """Stage id to send, and why none is sent.
+
+    The mapped position must be greater than the current position. Audit
+    Cancelled is never a destination and is never moved out of.
+    """
+    if not is_empower_opp(opp):
+        return "", "other_pipeline"
+    if _text(opp.get("status")).lower() not in {"", "open"}:
+        return "", "ghl_not_open"
+    held = _hold_reason(project, opp)
+    if held:
+        return "", held
+    current_id = _stage_id(opp)
+    if current_id == GHL_STAGE_ID_BY_NAME["Audit Cancelled"]:
+        return "", "audit_cancelled"
+    step = _text(project.get("step"))
+    mapped_pos = NYHEP_STAGE_POS.get(step)
+    if mapped_pos is None:
+        return "", "unmapped_step"
+    current_pos = GHL_STAGE_INDEX.get(current_id)
+    if current_pos is None:
+        return "", "unknown_current_stage"
+    if mapped_pos <= current_pos:
+        return "", "not_ahead"
+    stage_id = mapped_stage_id(step)
+    if not stage_id or stage_id == GHL_STAGE_ID_BY_NAME["Audit Cancelled"]:
+        return "", "audit_cancelled"
+    return stage_id, ""
+
+
+def mapping_flags(projects: list[dict]) -> list[dict]:
+    """The Install Scheduled collapse stays visible on every plan."""
+    note = {
+        "flag": "collapsed_stage_mapping",
+        "steps": list(COLLAPSED_STAGE_STEPS),
+        "mappedStage": COLLAPSED_STAGE_NAME,
+        "mappedStageId": GHL_STAGE_ID_BY_NAME[COLLAPSED_STAGE_NAME],
+        "note": (
+            "Final Project Submission and Install Started both map to Install Scheduled. "
+            "Mapping kept."
+        ),
+    }
+    rows = [note]
+    for project in projects:
+        if not isinstance(project, dict):
+            continue
+        step = _text(project.get("step"))
+        if step not in COLLAPSED_STAGE_STEPS:
+            continue
+        rows.append(
+            {
+                "flag": "collapsed_stage_mapping",
+                "enrollmentId": _text(project.get("id")),
+                "step": step,
+                "mappedStage": COLLAPSED_STAGE_NAME,
+                "mappedStageId": GHL_STAGE_ID_BY_NAME[COLLAPSED_STAGE_NAME],
+            }
+        )
+    return rows
 
 
 def _phoenix_day(now: datetime | None):
@@ -203,7 +396,11 @@ def run_shadow_sync(
     db=None,
     as_of=None,
 ) -> dict[str, Any]:
-    """Plan or apply field puts, stage events, and link docs. Never moves a stage."""
+    """Plan or apply field puts, forward stage moves, stage events, and links.
+
+    Stage moves require EMPOWER_FORWARD_STAGE_MOVES=true. The default sends
+    fields only. dry_run does not call the client or Firestore.
+    """
     moment = now or datetime.now(PHOENIX)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=PHOENIX)
@@ -244,15 +441,30 @@ def run_shadow_sync(
     puts = []
     skipped_auto = []
     auto_creates = []
+    stage_skips = []
+    moves_on = forward_stage_moves_enabled()
     for project in projects:
         if not isinstance(project, dict):
             continue
         enrollment_id = _text(project.get("id"))
         link = merged_links.get(enrollment_id) or {}
-        if _text(project.get("status")).lower() not in {"open", "active", ""}:
+        if not _portal_open(project):
             continue
-        opp = opps_by_id.get(_text(link.get("opp_id"))) if link.get("status") == "linked" and not link.get("other_pipeline") else None
-        if opp is None:
+        if link.get("status") == "linked" and link.get("other_pipeline"):
+            if moves_on:
+                stage_skips.append(_stage_hold(project, opps_by_id.get(_text(link.get("opp_id"))), "other_pipeline"))
+            continue
+        linked = link.get("status") == "linked" and not link.get("other_pipeline")
+        opp = opps_by_id.get(_text(link.get("opp_id"))) if linked else None
+        if isinstance(opp, dict) and _pipeline_id_mismatch(opp):
+            if moves_on:
+                stage_skips.append(_stage_hold(project, opp, "other_pipeline"))
+            continue
+        hold = _hold_reason(project, opp if isinstance(opp, dict) else None)
+        if hold:
+            stage_skips.append(_stage_hold(project, opp if isinstance(opp, dict) else None, hold))
+            continue
+        if not isinstance(opp, dict):
             orphan = (
                 _text(project.get("status")).lower() in {"open", "active"}
                 and not link.get("other_pipeline")
@@ -266,10 +478,29 @@ def run_shadow_sync(
         stall = stall_summary(breaches, enrollment_id=enrollment_id, opp_id=_opp_id(opp))
         desired = desired_fields(project, events_by_enroll.get(enrollment_id), stall=stall, today=today)
         changes = changed_custom_fields(custom_field_map(opp.get("customFields")), desired)
-        if not changes:
+        stage_id = ""
+        stage_move = None
+        if moves_on:
+            stage_id, reason = forward_pipeline_stage_id(project, opp)
+            if reason:
+                stage_skips.append(_stage_hold(project, opp, reason))
+            elif stage_id:
+                current_id = _stage_id(opp)
+                stage_move = {
+                    "enrollmentId": enrollment_id,
+                    "oppId": _opp_id(opp),
+                    "fromStage": GHL_STAGE_NAME.get(current_id, ""),
+                    "fromStageId": current_id,
+                    "toStage": GHL_STAGE_NAME.get(stage_id, ""),
+                    "toStageId": stage_id,
+                }
+        body = opportunity_put_body(changes, stage_id)
+        if not body:
             continue
-        body = {"customFields": changes}
-        puts.append({"oppId": _opp_id(opp), "body": body})
+        put = {"oppId": _opp_id(opp), "enrollmentId": enrollment_id, "body": body}
+        if stage_move:
+            put["stageMove"] = stage_move
+        puts.append(put)
 
     if auto_create_enabled():
         for project in projects:
@@ -277,6 +508,8 @@ def run_shadow_sync(
                 continue
             enrollment_id = _text(project.get("id"))
             link = merged_links.get(enrollment_id) or {}
+            if _hold_reason(project):
+                continue
             if link.get("status") == "linked" or link.get("contact_id") or link.get("opp_id"):
                 continue
             if _text(project.get("status")).lower() not in {"open", "active"}:
@@ -314,6 +547,9 @@ def run_shadow_sync(
         "stageEvents": [{"id": doc_id, "body": body} for doc_id, body in event_changes],
         "links": [{"id": doc_id, "body": body} for doc_id, body in changed_links],
         "autoCreateEnabled": auto_create_enabled(),
+        "forwardStageMovesEnabled": moves_on,
+        "mappingFlags": mapping_flags(projects),
+        "stageSkips": stage_skips,
     }
     if dry_run or client is None and db is None:
         return plan
@@ -332,7 +568,9 @@ def run_shadow_sync(
                         "status": "open",
                         "source": "NYHEP",
                         "name": create["enrollmentId"],
-                        "customFields": [{"id": FIELD_ENROLLMENT_ID, "field_value": create["enrollmentId"]}],
+                        "customFields": [
+                            {"id": FIELD_ENROLLMENT_ID, CUSTOM_FIELD_VALUE_KEY: create["enrollmentId"]}
+                        ],
                     },
                 )
                 client(
@@ -388,6 +626,8 @@ def after_ingest(db, cleaned: dict, matches: list | None) -> dict[str, int]:
     client = None
     # Ingest never calls GoHighLevel unless this flag is explicitly true.
     # The default is off, so a portal post cannot move or create opportunities.
+    # pipelineStageId is added to those puts only when EMPOWER_FORWARD_STAGE_MOVES
+    # is also the string "true".
     if shadow_on_ingest():
         api_key = os.environ.get("GHL_API_KEY") or ""
         if api_key:
@@ -403,10 +643,14 @@ def after_ingest(db, cleaned: dict, matches: list | None) -> dict[str, int]:
         client=client,
         db=db,
     )
+    sent = client is not None
     return {
         "linkWrites": len(plan["links"]),
         "ghlStageEventWrites": len(plan["stageEvents"]),
-        "ghlPuts": len(plan["puts"]) if client is not None else 0,
+        "ghlPuts": len(plan["puts"]) if sent else 0,
+        "ghlStageMoves": (
+            sum(1 for put in plan["puts"] if put.get("body", {}).get("pipelineStageId")) if sent else 0
+        ),
     }
 
 

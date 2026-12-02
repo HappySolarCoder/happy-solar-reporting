@@ -42,14 +42,26 @@ auto_create_enabled = empower_ghl_sync.auto_create_enabled
 run_shadow_sync = empower_ghl_sync.run_shadow_sync
 from metrics.empower_ids import (  # noqa: E402
     EMPOWER_PIPELINE_ID,
+    FIELD_DUE,
+    FIELD_EMPOWER_YES,
     FIELD_ENROLLMENT_ID,
+    FIELD_ENROLLMENT_STATUS,
+    FIELD_LAST_SYNCED,
     FIELD_PROGRAM,
+    FIELD_STALL,
+    FIELD_STEP,
+    FIELD_STEP_SINCE,
+    FIELD_STEP_STATUS,
     FIELD_TRADE_ALLY,
+    FIELD_WITH,
     FUNNEL_COLLECTIONS,
     GHL_STAGE_ID_BY_NAME,
+    GHL_STAGES,
+    NYHEP_STAGE_POS,
 )
 from metrics.empower_linker import (  # noqa: E402
     build_link_health,
+    custom_field_map,
     find_contact_without_empower_opp,
     guarded_set,
     match_job,
@@ -597,6 +609,9 @@ class ShadowSyncTests(unittest.TestCase):
         self._ghl_key.start()
         self.addCleanup(self._ghl_key.stop)
         os.environ.pop("EMPOWER_AUTO_CREATE_OPPS", None)
+        os.environ.pop("EMPOWER_FORWARD_STAGE_MOVES", None)
+        os.environ.pop("EMPOWER_ALERTS_ENABLED", None)
+        os.environ.pop("EMPOWER_INTERNAL_TEXTS_ENABLED", None)
 
     def test_field_diff_is_idempotent_and_never_moves_stage(self):
         self.assertFalse(auto_create_enabled())
@@ -667,7 +682,11 @@ class ShadowSyncTests(unittest.TestCase):
         self.assertEqual(set(body), {"customFields"})
         encoded = json.dumps(body)
         self.assertNotIn("pipelineStageId", encoded)
-        sent = {row["id"]: row["field_value"] for row in body["customFields"]}
+        sent = {row["id"]: row["fieldValue"] for row in body["customFields"]}
+        self.assertNotIn("field_value", encoded)
+        self.assertNotIn(FIELD_STALL, sent)
+        self.assertNotIn(FIELD_STEP_SINCE, sent)
+        self.assertNotIn(FIELD_EMPOWER_YES, sent)
         self.assertEqual(sent[FIELD_ENROLLMENT_ID], "E-SYNC")
         self.assertEqual(sent[FIELD_PROGRAM], "EmPower+")
         self.assertEqual(sent[FIELD_TRADE_ALLY], "A Happy Day LLC")
@@ -724,6 +743,443 @@ class ShadowSyncTests(unittest.TestCase):
                     now="2026-11-25T09:00:00-07:00",
                 )
         self.assertEqual(calls, [])
+
+
+WORKSCOPE_SUBMITTED = GHL_STAGE_ID_BY_NAME["Workscope Submitted"]
+INSTALL_SCHEDULED = GHL_STAGE_ID_BY_NAME["Install Scheduled"]
+DEC1_NOW = datetime(2026, 12, 1, 15, 26, tzinfo=PHOENIX)
+# Linked rows from the Dec 1 2026 ~3:26 PM Phoenix dry run / apply plan.
+# Portal step is Workscope Submission for each of the six. 1177685 had no due date.
+DEC1_LINKED = (
+    ("1177818", "ebQDU71VLzj5YvdPytEg", "Portal Creation Needed", "2026-12-30"),
+    ("1177258", "RXdUYWMO8THjpFr3lAgo", "Portal Creation Needed", "2026-12-16"),
+    ("1162886", "OR7dCJ6LmZIVytamM10l", "Portal Creation Needed", "2026-12-23"),
+    ("1177685", "SJGA3ZMYjyLtHSEBm7Rm", "Portal Creation Needed", ""),
+    ("1176845", "VJELjw9HlwpT9Ij1Sj5J", "Awaiting Income Qualification", "2026-12-18"),
+    ("1175522", "CCOZPapACKNJeASzoPHY", "Audit Confirmed", "2026-11-29"),
+)
+HELD_ENROLLMENT = "1176564"
+HELD_OPP = "JKz9f2thfRtVeXtFGA4y"
+NEVER_FIELD_IDS = {FIELD_STALL, FIELD_STEP_SINCE, FIELD_EMPOWER_YES}
+
+
+def _exact_link(enrollment_id, opp_id, *, other=False):
+    return {
+        "enrollment_id": enrollment_id,
+        "opp_id": opp_id,
+        "contact_id": "",
+        "pipeline_id": EMPOWER_PIPELINE_ID,
+        "pipeline_name": "Buffalo" if other else "Empower+",
+        "method": "phone",
+        "confidence": "exact",
+        "status": "linked",
+        "other_pipeline": other,
+        "suggested_opp_id": None,
+        "suggested_reason": "",
+        "bucket": "other_pipeline" if other else "linked",
+    }
+
+
+def _open_project(enrollment_id, step="Workscope Submission", **extra):
+    row = {
+        "id": enrollment_id,
+        "customer": "Snapshot Row",
+        "status": "Open",
+        "step": step,
+        "stepStatus": "New",
+        "program": "EmPower+",
+    }
+    row.update(extra)
+    return row
+
+
+def _yes_field():
+    return {"id": FIELD_EMPOWER_YES, "value": "", "fieldValueString": "Yes"}
+
+
+class ForwardStageMoveTests(unittest.TestCase):
+    """Stage moves stay off unless EMPOWER_FORWARD_STAGE_MOVES is the string true.
+
+    GHL_API_KEY is set for the whole class. urllib is patched by setUpModule,
+    so a live GoHighLevel call fails the test.
+    """
+
+    def setUp(self):
+        self._env = patch.dict(os.environ, {"GHL_API_KEY": "present-test-key"}, clear=False)
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        for name in (
+            "EMPOWER_AUTO_CREATE_OPPS",
+            "EMPOWER_FORWARD_STAGE_MOVES",
+            "EMPOWER_ALERTS_ENABLED",
+            "EMPOWER_INTERNAL_TEXTS_ENABLED",
+            "EMPOWER_SHADOW_SYNC_ON_INGEST",
+        ):
+            os.environ.pop(name, None)
+        self.assertEqual(os.environ.get("GHL_API_KEY"), "present-test-key")
+        self.assertFalse(empower_ghl_sync.forward_stage_moves_enabled())
+        self.assertFalse(empower_ghl_sync.auto_create_enabled())
+
+    def _run(self, projects, opps, links, *, moves=False, now=DEC1_NOW, client=None, dry_run=True):
+        env = {"EMPOWER_FORWARD_STAGE_MOVES": "true"} if moves else {}
+        with patch.dict(os.environ, env, clear=False):
+            if not moves:
+                os.environ.pop("EMPOWER_FORWARD_STAGE_MOVES", None)
+            return run_shadow_sync(
+                projects,
+                opps,
+                existing_links={row["enrollment_id"]: row for row in links},
+                now=now,
+                dry_run=dry_run,
+                client=client,
+            )
+
+    def _assert_body(self, body, *, stage_id=""):
+        self.assertTrue(set(body) <= {"customFields", "pipelineStageId"})
+        encoded = json.dumps(body)
+        self.assertNotIn("field_value", encoded)
+        self.assertNotIn("assignedTo", encoded)
+        self.assertNotIn("followers", encoded)
+        self.assertNotIn("tags", encoded)
+        self.assertNotIn("phone", encoded)
+        self.assertNotIn("email", encoded)
+        self.assertNotIn("address", encoded)
+        if stage_id:
+            self.assertEqual(body.get("pipelineStageId"), stage_id)
+        else:
+            self.assertNotIn("pipelineStageId", body)
+        for row in body.get("customFields") or []:
+            self.assertEqual(set(row), {"id", "fieldValue"})
+            self.assertNotIn(row["id"], NEVER_FIELD_IDS)
+            self.assertTrue(str(row["fieldValue"]).strip())
+
+    def test_forward_move_when_mapped_is_ahead_and_flag_off_does_not(self):
+        project = _open_project("E-AHEAD", due="12/18/2026")
+        opp = _opp(
+            "opp-ahead",
+            EMPOWER_PIPELINE_ID,
+            "c-ahead",
+            pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"],
+            assignedTo="owner-keep",
+            followers=["follower-keep"],
+            tags=["tag-keep"],
+            customFields=[_yes_field(), {"id": FIELD_STALL, "fieldValueString": "old stall"}],
+        )
+        link = _exact_link("E-AHEAD", "opp-ahead")
+        writes = []
+
+        def client(method, path, body):
+            self.assertEqual(method, "PUT")
+            writes.append(body)
+            opp["customFields"] = list(body.get("customFields") or [])
+            if body.get("pipelineStageId"):
+                opp["pipelineStageId"] = body["pipelineStageId"]
+            return {"ok": True}
+
+        held = self._run([project], [opp], [link], moves=False, dry_run=False, client=client)
+        self.assertFalse(held["forwardStageMovesEnabled"])
+        self.assertEqual(held["autoCreates"], [])
+        self.assertEqual(len(writes), 1)
+        self._assert_body(writes[0])
+        self.assertNotIn(FIELD_EMPOWER_YES, {row["id"] for row in writes[0]["customFields"]})
+        opp["pipelineStageId"] = GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]
+        opp["customFields"] = [_yes_field(), {"id": FIELD_STALL, "fieldValueString": "old stall"}]
+
+        moved = self._run([project], [opp], [link], moves=True, dry_run=False, client=client)
+        self.assertTrue(moved["forwardStageMovesEnabled"])
+        self.assertEqual(len(writes), 2)
+        self._assert_body(writes[1], stage_id=WORKSCOPE_SUBMITTED)
+        sent = {row["id"]: row["fieldValue"] for row in writes[1]["customFields"]}
+        self.assertEqual(sent[FIELD_DUE], "2026-12-18")
+        self.assertEqual(moved["puts"][0]["stageMove"]["fromStage"], "Portal Creation Needed")
+        self.assertEqual(moved["puts"][0]["stageMove"]["toStage"], "Workscope Submitted")
+        self.assertEqual(moved["autoCreates"], [])
+
+        again = self._run([project], [opp], [link], moves=True, dry_run=False, client=client)
+        self.assertEqual(again["puts"], [])
+        self.assertEqual(len(writes), 2)
+
+    def test_no_move_when_equal_or_behind(self):
+        equal_project = _open_project("E-EQ")
+        equal_opp = _opp("opp-eq", EMPOWER_PIPELINE_ID, "c-eq", pipelineStageId=WORKSCOPE_SUBMITTED, customFields=[])
+        behind_project = _open_project("E-BEHIND")
+        behind_opp = _opp(
+            "opp-behind",
+            EMPOWER_PIPELINE_ID,
+            "c-behind",
+            pipelineStageId=GHL_STAGE_ID_BY_NAME["Paid"],
+            customFields=[],
+        )
+        plan = self._run(
+            [equal_project, behind_project],
+            [equal_opp, behind_opp],
+            [_exact_link("E-EQ", "opp-eq"), _exact_link("E-BEHIND", "opp-behind")],
+            moves=True,
+        )
+        self.assertEqual(len(plan["puts"]), 2)
+        for put in plan["puts"]:
+            self._assert_body(put["body"])
+        reasons = {row["enrollmentId"]: row["reason"] for row in plan["stageSkips"]}
+        self.assertEqual(reasons["E-EQ"], "not_ahead")
+        self.assertEqual(reasons["E-BEHIND"], "not_ahead")
+
+    def test_skips_comfort_home_held_opp_closed_rea_and_other_pipeline(self):
+        projects = [
+            _open_project(HELD_ENROLLMENT, step="Final Project Submission", program="Comfort Home", onTodo=True),
+            _open_project("E-COMFORT", program="Comfort Home", tier="Comfort Home"),
+            _open_project("E-REA", program="REA", tier="REA"),
+            _open_project("E-CLOSED", status="Cancelled"),
+            _open_project("E-OTHER"),
+            _open_project("E-MISLABEL", program="EmPower+"),
+        ]
+        opps = [
+            _opp(HELD_OPP, EMPOWER_PIPELINE_ID, "c-held", pipelineStageId=GHL_STAGE_ID_BY_NAME["Sales Appointment Demo"]),
+            _opp("opp-comfort", EMPOWER_PIPELINE_ID, "c-comfort", pipelineStageId=GHL_STAGE_ID_BY_NAME["Sales Appointment Demo"]),
+            _opp("opp-rea", EMPOWER_PIPELINE_ID, "c-rea", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]),
+            _opp("opp-closed", EMPOWER_PIPELINE_ID, "c-closed", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]),
+            _opp("opp-other", "buffalo-pipe", "c-other", pipelineStageId="other-stage", pipeline_name="Buffalo"),
+            _opp("opp-mis", EMPOWER_PIPELINE_ID, "c-mis", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]),
+        ]
+        # A wrong program label still cannot move the held opportunity.
+        opps[-1]["id"] = HELD_OPP
+        links = [
+            _exact_link(HELD_ENROLLMENT, HELD_OPP),
+            _exact_link("E-COMFORT", "opp-comfort"),
+            _exact_link("E-REA", "opp-rea"),
+            _exact_link("E-CLOSED", "opp-closed"),
+            _exact_link("E-OTHER", "opp-other", other=True),
+            _exact_link("E-MISLABEL", HELD_OPP),
+        ]
+        plan = self._run(projects, opps, links, moves=True)
+        self.assertEqual(plan["puts"], [])
+        self.assertEqual(plan["autoCreates"], [])
+        reasons = {row["enrollmentId"]: row["reason"] for row in plan["stageSkips"]}
+        self.assertEqual(reasons[HELD_ENROLLMENT], "held_enrollment")
+        self.assertEqual(reasons["E-COMFORT"], "comfort_home")
+        self.assertEqual(reasons["E-REA"], "rea")
+        self.assertEqual(reasons["E-OTHER"], "other_pipeline")
+        self.assertEqual(reasons["E-MISLABEL"], "held_opp")
+        self.assertNotIn("E-CLOSED", reasons)
+        flags = [row for row in plan["mappingFlags"] if row.get("enrollmentId") == HELD_ENROLLMENT]
+        self.assertEqual(flags[0]["step"], "Final Project Submission")
+        self.assertEqual(flags[0]["mappedStage"], "Install Scheduled")
+
+    def test_unmapped_audit_cancelled_and_closed_ghl_do_not_move(self):
+        projects = [
+            _open_project("E-MAP", step="Not A Portal Step", stepStatus=""),
+            _open_project("E-AUD"),
+            _open_project("E-WON"),
+        ]
+        opps = [
+            _opp("opp-map", EMPOWER_PIPELINE_ID, "c-map", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]),
+            _opp("opp-aud", EMPOWER_PIPELINE_ID, "c-aud", pipelineStageId=GHL_STAGE_ID_BY_NAME["Audit Cancelled"]),
+            _opp("opp-won", EMPOWER_PIPELINE_ID, "c-won", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"], status="won"),
+        ]
+        plan = self._run(
+            projects,
+            opps,
+            [_exact_link("E-MAP", "opp-map"), _exact_link("E-AUD", "opp-aud"), _exact_link("E-WON", "opp-won")],
+            moves=True,
+        )
+        by_opp = {put["oppId"]: put["body"] for put in plan["puts"]}
+        for body in by_opp.values():
+            self._assert_body(body)
+        self.assertNotIn("pipelineStageId", json.dumps(plan["puts"]))
+        reasons = {row["oppId"]: row["reason"] for row in plan["stageSkips"]}
+        self.assertEqual(reasons["opp-map"], "unmapped_step")
+        self.assertEqual(reasons["opp-aud"], "audit_cancelled")
+        self.assertEqual(reasons["opp-won"], "ghl_not_open")
+        mapped_ids = {row["id"] for row in by_opp["opp-map"]["customFields"]}
+        self.assertNotIn(FIELD_STEP_STATUS, mapped_ids)
+
+    def test_empty_and_corrupt_dates_are_omitted(self):
+        project = _open_project("E-EMPTY", stepStatus="", due="soon", installer="")
+        corrupt = _open_project("E-BAD", due="2026-13-40")
+        iso = _open_project("E-ISO", due="2026-12-18T00:00:00.000Z")
+        mdy = _open_project("E-MDY", due="12/18/2026")
+        opps = [
+            _opp("opp-empty", EMPOWER_PIPELINE_ID, "c-e", pipelineStageId=WORKSCOPE_SUBMITTED),
+            _opp("opp-bad", EMPOWER_PIPELINE_ID, "c-b", pipelineStageId=WORKSCOPE_SUBMITTED),
+            _opp(
+                "opp-iso",
+                EMPOWER_PIPELINE_ID,
+                "c-i",
+                pipelineStageId=WORKSCOPE_SUBMITTED,
+                customFields=[{"id": FIELD_DUE, "fieldValueString": "2026-12-18T00:00:00.000Z"}],
+            ),
+            _opp("opp-mdy", EMPOWER_PIPELINE_ID, "c-m", pipelineStageId=WORKSCOPE_SUBMITTED),
+        ]
+        # Pre-fill every allowed field except due so only a real new due date is a put.
+        for opp, project_row in zip(opps, (project, corrupt, iso, mdy)):
+            desired = empower_ghl_sync.desired_fields(project_row, None, stall="ignored stall", today=DEC1_NOW.date())
+            self.assertNotIn(FIELD_STALL, desired)
+            self.assertNotIn(FIELD_STEP_SINCE, desired)
+            fields = [
+                {"id": field_id, "fieldValueString": value}
+                for field_id, value in desired.items()
+                if field_id != FIELD_DUE
+            ]
+            fields.extend(opp.get("customFields") or [])
+            opp["customFields"] = fields
+        plan = self._run(
+            [project, corrupt, iso, mdy],
+            opps,
+            [
+                _exact_link("E-EMPTY", "opp-empty"),
+                _exact_link("E-BAD", "opp-bad"),
+                _exact_link("E-ISO", "opp-iso"),
+                _exact_link("E-MDY", "opp-mdy"),
+            ],
+            moves=True,
+        )
+        by_opp = {put["oppId"]: put for put in plan["puts"]}
+        self.assertNotIn("opp-empty", by_opp)
+        self.assertNotIn("opp-bad", by_opp)
+        self.assertNotIn("opp-iso", by_opp)
+        self._assert_body(by_opp["opp-mdy"]["body"])
+        sent = {row["id"]: row["fieldValue"] for row in by_opp["opp-mdy"]["body"]["customFields"]}
+        self.assertEqual(sent, {FIELD_DUE: "2026-12-18"})
+
+    def test_auto_create_stays_off_while_stage_moves_are_on(self):
+        orphan = _open_project("E-NEW", step="Contractor Assignment")
+        writes = []
+
+        def client(method, path, body):
+            writes.append((method, path, body))
+            raise AssertionError(method)
+
+        plan = self._run([orphan], [], [], moves=True, dry_run=False, client=client)
+        self.assertEqual(writes, [])
+        self.assertEqual(plan["autoCreates"], [])
+        self.assertFalse(plan["autoCreateEnabled"])
+        self.assertIn("E-NEW", {row["enrollmentId"] for row in plan["skippedAutoCreates"]})
+        self.assertFalse(empower_ghl_sync.auto_create_enabled())
+
+    def test_final_project_and_install_started_stay_on_install_scheduled(self):
+        self.assertEqual(NYHEP_STAGE_POS["Final Project Submission"], 14)
+        self.assertEqual(NYHEP_STAGE_POS["Install Started"], 14)
+        self.assertEqual(GHL_STAGES[14], ("Install Scheduled", INSTALL_SCHEDULED))
+        projects = [
+            _open_project("E-FPS", step="Final Project Submission", onTodo=True),
+            _open_project("E-INS", step="Install Started", onTodo=True),
+        ]
+        opps = [
+            _opp("opp-fps", EMPOWER_PIPELINE_ID, "c-fps", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]),
+            _opp("opp-ins", EMPOWER_PIPELINE_ID, "c-ins", pipelineStageId=GHL_STAGE_ID_BY_NAME["Waiting on Assignment"]),
+        ]
+        plan = self._run(
+            projects,
+            opps,
+            [_exact_link("E-FPS", "opp-fps"), _exact_link("E-INS", "opp-ins")],
+            moves=True,
+        )
+        note = plan["mappingFlags"][0]
+        self.assertEqual(note["steps"], ["Final Project Submission", "Install Started"])
+        self.assertEqual(note["mappedStage"], "Install Scheduled")
+        self.assertIn("Mapping kept", note["note"])
+        flagged = {row["enrollmentId"] for row in plan["mappingFlags"] if row.get("enrollmentId")}
+        self.assertEqual(flagged, {"E-FPS", "E-INS"})
+        for put in plan["puts"]:
+            self._assert_body(put["body"], stage_id=INSTALL_SCHEDULED)
+            self.assertEqual(put["stageMove"]["toStage"], "Install Scheduled")
+
+    def test_dec1_snapshot_puts_then_second_run_is_a_noop(self):
+        projects = []
+        opps = []
+        links = []
+        for enrollment_id, opp_id, stage_name, due in DEC1_LINKED:
+            project = _open_project(enrollment_id)
+            if due:
+                project["due"] = due
+            else:
+                project.pop("due", None)
+            projects.append(project)
+            opps.append(
+                _opp(
+                    opp_id,
+                    EMPOWER_PIPELINE_ID,
+                    "c-" + enrollment_id,
+                    pipelineStageId=GHL_STAGE_ID_BY_NAME[stage_name],
+                    assignedTo="owner-keep",
+                    followers=["follower-keep"],
+                    tags=["tag-keep"],
+                    customFields=[_yes_field()],
+                )
+            )
+            links.append(_exact_link(enrollment_id, opp_id))
+        projects.append(_open_project(HELD_ENROLLMENT, step="Final Project Submission", program="Comfort Home", onTodo=True))
+        opps.append(
+            _opp(
+                HELD_OPP,
+                EMPOWER_PIPELINE_ID,
+                "c-held",
+                pipelineStageId=GHL_STAGE_ID_BY_NAME["Sales Appointment Demo"],
+                customFields=[_yes_field()],
+            )
+        )
+        links.append(_exact_link(HELD_ENROLLMENT, HELD_OPP))
+        projects.append(_open_project("1141253", status="Cancelled", step="Workscope Submission"))
+        opps.append(_opp("opp-cancelled", EMPOWER_PIPELINE_ID, "c-can", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]))
+        links.append(_exact_link("1141253", "opp-cancelled"))
+        projects.append(_open_project("1167859", step="Contractor Assignment"))
+
+        plan = self._run(projects, opps, links, moves=True)
+        self.assertTrue(plan["forwardStageMovesEnabled"])
+        self.assertEqual(plan["autoCreates"], [])
+        self.assertFalse(plan["autoCreateEnabled"])
+        self.assertEqual({put["oppId"] for put in plan["puts"]}, {row[1] for row in DEC1_LINKED})
+        self.assertNotIn(HELD_OPP, {put["oppId"] for put in plan["puts"]})
+        holds = {row["enrollmentId"]: row["reason"] for row in plan["stageSkips"]}
+        self.assertEqual(holds[HELD_ENROLLMENT], "held_enrollment")
+        for put in plan["puts"]:
+            enrollment_id = put["enrollmentId"]
+            due = {row[0]: row[3] for row in DEC1_LINKED}[enrollment_id]
+            self._assert_body(put["body"], stage_id=WORKSCOPE_SUBMITTED)
+            self.assertEqual(put["stageMove"]["toStage"], "Workscope Submitted")
+            self.assertEqual(put["stageMove"]["fromStage"], {row[0]: row[2] for row in DEC1_LINKED}[enrollment_id])
+            sent = {row["id"]: row["fieldValue"] for row in put["body"]["customFields"]}
+            expected = {
+                FIELD_ENROLLMENT_ID: enrollment_id,
+                FIELD_STEP: "Workscope Submission",
+                FIELD_STEP_STATUS: "New",
+                FIELD_LAST_SYNCED: "2026-12-01",
+                FIELD_PROGRAM: "EmPower+",
+                FIELD_ENROLLMENT_STATUS: "Open",
+                FIELD_WITH: "Us",
+            }
+            if due:
+                expected[FIELD_DUE] = due
+            self.assertEqual(sent, expected)
+
+        by_id = {opp["id"]: opp for opp in opps}
+        for put in plan["puts"]:
+            opp = by_id[put["oppId"]]
+            opp["pipelineStageId"] = put["body"]["pipelineStageId"]
+            opp["customFields"] = [
+                {"id": row["id"], "value": "", "fieldValueString": row["fieldValue"]}
+                for row in put["body"]["customFields"]
+            ]
+            opp["customFields"].append(_yes_field())
+        second = self._run(projects, opps, links, moves=True)
+        self.assertEqual(second["puts"], [])
+        self.assertTrue(all(row["reason"] == "not_ahead" for row in second["stageSkips"] if row["enrollmentId"] in {item[0] for item in DEC1_LINKED}))
+
+        third = self._run(projects, opps, links, moves=True, now=datetime(2026, 12, 2, 9, 0, tzinfo=PHOENIX))
+        self.assertEqual({put["oppId"] for put in third["puts"]}, {row[1] for row in DEC1_LINKED})
+        for put in third["puts"]:
+            self._assert_body(put["body"])
+            sent = {row["id"]: row["fieldValue"] for row in put["body"]["customFields"]}
+            self.assertEqual(sent, {FIELD_LAST_SYNCED: "2026-12-02"})
+
+    def test_warehouse_field_value_string_is_not_resent(self):
+        mapped = custom_field_map(
+            [
+                {"id": FIELD_ENROLLMENT_ID, "value": "", "field_value": "", "fieldValueString": "1177818"},
+                {"id": FIELD_DUE, "value": "", "fieldValue": "2026-12-18"},
+            ]
+        )
+        self.assertEqual(mapped[FIELD_ENROLLMENT_ID], "1177818")
+        self.assertEqual(mapped[FIELD_DUE], "2026-12-18")
 
 
 class StageEventTests(unittest.TestCase):

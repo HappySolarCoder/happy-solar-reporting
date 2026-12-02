@@ -1,0 +1,197 @@
+/*
+ * Winter Contest pace rules.
+ * Pure functions only: no DOM, no fetch. tests/winter_contest_rules.mjs runs them in Node.
+ *
+ * Window totals stay as the locked metric payloads handed them in.
+ * Nothing here adds extra credit or splits a count.
+ *
+ * input.demos is the setter demo map (last name -> window total).
+ * input.sales is the closer map (opportunity owner -> window total).
+ * input.roster is display name + setter last name from the FMA roster.
+ */
+var WinterContest = (function () {
+  var WINDOW = {
+    start: "2026-11-23",
+    end: "2027-02-23",
+    timezone: "America/New_York",
+    inclusiveDays: 93,
+    daysPerMonth: 31,
+  };
+  var SETTER_GOAL = 39;
+  var SETTER_MONTHLY = 13;
+  var CLOSER_GOAL = 33;
+  var CLOSER_MONTHLY = 11;
+
+  function isYmd(value) {
+    return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  }
+
+  function daysBetween(start, end) {
+    var a = Date.UTC(+start.slice(0, 4), +start.slice(5, 7) - 1, +start.slice(8, 10));
+    var b = Date.UTC(+end.slice(0, 4), +end.slice(5, 7) - 1, +end.slice(8, 10));
+    return Math.round((b - a) / 86400000);
+  }
+
+  function elapsedInclusiveDays(today) {
+    if (!isYmd(today)) return null;
+    if (today < WINDOW.start) return 0;
+    var end = today > WINDOW.end ? WINDOW.end : today;
+    return daysBetween(WINDOW.start, end) + 1;
+  }
+
+  function monthlyAverage(total, elapsed) {
+    if (elapsed == null || !(elapsed > 0)) return null;
+    var n = Number(total);
+    if (!isFinite(n)) return null;
+    return (n * WINDOW.daysPerMonth) / elapsed;
+  }
+
+  function normKey(value) {
+    return String(value == null ? "" : value)
+      .trim()
+      .toLowerCase()
+      .replace(/['’]/g, "")
+      .replace(/[^a-z0-9]+/g, "");
+  }
+
+  function cleanLabel(value) {
+    return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+  }
+
+  function blankBucket(value) {
+    var key = normKey(value);
+    return !key || key === "none" || key === "unassigned" || key === "unknown" || key === "null" || key === "na";
+  }
+
+  function positiveCount(value) {
+    var n = Number(value);
+    return isFinite(n) && n > 0 ? n : 0;
+  }
+
+  function rosterByLastName(roster) {
+    var map = {};
+    (roster || []).forEach(function (row) {
+      if (!row) return;
+      var name = cleanLabel(row.name || row.display_name);
+      var last = normKey(row.setterLastName || row.ghl_setter_last_name);
+      if (!name || !last || blankBucket(last)) return;
+      if (!map[last]) map[last] = [];
+      if (map[last].indexOf(name) === -1) map[last].push(name);
+    });
+    Object.keys(map).forEach(function (key) {
+      map[key].sort(function (a, b) {
+        var left = a.toLowerCase();
+        var right = b.toLowerCase();
+        if (left < right) return -1;
+        if (left > right) return 1;
+        return 0;
+      });
+    });
+    return map;
+  }
+
+  function pace(total, goal, monthlyGoal, elapsed) {
+    var avg = monthlyAverage(total, elapsed);
+    return {
+      total: total,
+      goal: goal,
+      monthlyGoal: monthlyGoal,
+      ofLabel: String(total) + " of " + String(goal),
+      progress: goal > 0 ? Math.min(1, total / goal) : 0,
+      qualified: total >= goal,
+      monthlyAvg: avg,
+      monthlyOnPace: avg != null && avg + 1e-9 >= monthlyGoal,
+      elapsed: elapsed,
+    };
+  }
+
+  function sortPeople(rows) {
+    return rows.slice().sort(function (a, b) {
+      if (b.total !== a.total) return b.total - a.total;
+      var left = a.name.toLowerCase();
+      var right = b.name.toLowerCase();
+      if (left < right) return -1;
+      if (left > right) return 1;
+      return 0;
+    });
+  }
+
+  function avgReason(elapsed) {
+    if (elapsed == null) return "America/New_York date is unavailable, so the average per 31 days so far is empty.";
+    if (elapsed === 0) return "The contest window has not started in America/New_York, so the average per 31 days so far is empty.";
+    return "";
+  }
+
+  function buildSetters(input) {
+    input = input || {};
+    var elapsed = elapsedInclusiveDays(input.today);
+    var names = rosterByLastName(input.roster);
+    var people = [];
+    var demos = input.demos || {};
+    Object.keys(demos).forEach(function (last) {
+      var total = positiveCount(demos[last]);
+      if (!total || blankBucket(last)) return;
+      var label = cleanLabel(last);
+      var matches = names[normKey(label)] || [];
+      var row = pace(total, SETTER_GOAL, SETTER_MONTHLY, elapsed);
+      row.name = matches.length === 1 ? matches[0] : label;
+      row.lastName = label;
+      row.unit = "demos";
+      row.sharedNames = matches.length > 1 ? matches.slice() : [];
+      row.nameSource = matches.length === 1 ? "roster" : matches.length > 1 ? "shared" : "last_name";
+      people.push(row);
+    });
+    return {
+      role: "setters",
+      people: sortPeople(people),
+      elapsed: elapsed,
+      goal: SETTER_GOAL,
+      monthlyGoal: SETTER_MONTHLY,
+      unit: "demos",
+      avgReason: avgReason(elapsed),
+      rosterUnavailable: Boolean(input.rosterUnavailable),
+      bonusesApplied: false,
+    };
+  }
+
+  function buildClosers(input) {
+    input = input || {};
+    var elapsed = elapsedInclusiveDays(input.today);
+    var people = [];
+    var sales = input.sales || {};
+    Object.keys(sales).forEach(function (owner) {
+      var total = positiveCount(sales[owner]);
+      if (!total || blankBucket(owner)) return;
+      var label = cleanLabel(owner);
+      var row = pace(total, CLOSER_GOAL, CLOSER_MONTHLY, elapsed);
+      row.name = label;
+      row.unit = "sales";
+      row.sharedNames = [];
+      row.nameSource = "owner";
+      people.push(row);
+    });
+    return {
+      role: "closers",
+      people: sortPeople(people),
+      elapsed: elapsed,
+      goal: CLOSER_GOAL,
+      monthlyGoal: CLOSER_MONTHLY,
+      unit: "sales",
+      avgReason: avgReason(elapsed),
+      bonusesApplied: false,
+    };
+  }
+
+  return {
+    WINDOW: WINDOW,
+    SETTER_GOAL: SETTER_GOAL,
+    SETTER_MONTHLY: SETTER_MONTHLY,
+    CLOSER_GOAL: CLOSER_GOAL,
+    CLOSER_MONTHLY: CLOSER_MONTHLY,
+    elapsedInclusiveDays: elapsedInclusiveDays,
+    monthlyAverage: monthlyAverage,
+    buildSetters: buildSetters,
+    buildClosers: buildClosers,
+  };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = WinterContest;

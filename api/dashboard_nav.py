@@ -1017,6 +1017,7 @@ NAV_GROUPS = (
             ("bot_kpi_scorecard", "Bot KPI Scorecard", "/api/bot_kpi_scorecard"),
             ("settings", "Admin Settings", "/api/settings"),
             ("empower_portal", "EmPower+ Portal", "/api/empower_portal"),
+            ("winter_contest", "Winter Contest", "/api/winter_contest"),
         ),
     ),
 )
@@ -1087,6 +1088,7 @@ EMBED_MENUS = (
             "bot_kpi_scorecard",
             "settings",
             "empower_portal",
+            "winter_contest",
         ),
     ),
 )

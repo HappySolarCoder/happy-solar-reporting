@@ -170,6 +170,33 @@ def _text(value: object) -> str:
     return str(value or "").strip()
 
 
+# Warehouse opportunities store fieldValueString. A blank `value` must not hide
+# it, or the next sync treats the field as empty and sends it again. REST puts
+# use fieldValue. Older puts used field_value.
+_CUSTOM_FIELD_VALUE_KEYS = (
+    "field_value",
+    "value",
+    "fieldValue",
+    "fieldValueString",
+    "fieldValueNumber",
+    "fieldValueDate",
+    "fieldValueBoolean",
+)
+
+
+def _custom_field_text(item: dict) -> str:
+    for key in _CUSTOM_FIELD_VALUE_KEYS:
+        if key not in item:
+            continue
+        raw = item.get(key)
+        if raw is None or isinstance(raw, (list, dict)):
+            continue
+        text = str(raw).strip()
+        if text:
+            return text
+    return ""
+
+
 def custom_field_map(raw: object) -> dict[str, str]:
     if isinstance(raw, dict) and "customFields" in raw:
         fields = raw.get("customFields") or []
@@ -178,7 +205,7 @@ def custom_field_map(raw: object) -> dict[str, str]:
     found: dict[str, str] = {}
     if isinstance(fields, dict):
         for key, value in fields.items():
-            found[str(key)] = "" if value is None else str(value)
+            found[str(key)] = "" if value is None else str(value).strip()
         return found
     if not isinstance(fields, list):
         return found
@@ -188,12 +215,7 @@ def custom_field_map(raw: object) -> dict[str, str]:
         field_id = _text(item.get("id") or item.get("key"))
         if not field_id:
             continue
-        value = item.get("field_value")
-        if value is None:
-            value = item.get("value")
-        if value is None:
-            value = item.get("fieldValue")
-        found[field_id] = "" if value is None else str(value)
+        found[field_id] = _custom_field_text(item)
     return found
 
 

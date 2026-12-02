@@ -154,6 +154,22 @@ SUN_SVG = (
     "</g></svg>"
 )
 
+PLANE_SVG = (
+    '<svg class="wc-plane" viewBox="0 0 320 90" aria-hidden="true" focusable="false">'
+    '<defs><linearGradient id="wcTrail" x1="0" x2="1" y1="0" y2="0">'
+    '<stop offset="0" stop-color="#e2b14a" stop-opacity="0"/>'
+    '<stop offset="1" stop-color="#e2b14a" stop-opacity="0.75"/></linearGradient></defs>'
+    '<rect x="0" y="43" width="190" height="4" rx="2" fill="url(#wcTrail)"/>'
+    '<g fill="#e2b14a">'
+    '<path d="M196 45c0-7 8-12 24-12h46c18 0 40 5 48 12-8 7-30 12-48 12h-46c-16 0-24-5-24-12z"/>'
+    '<path d="M236 38L206 8h18l42 30z"/>'
+    '<path d="M236 52L206 82h18l42-30z"/>'
+    '<path d="M204 40l-14-20h13l16 20z"/>'
+    "</g>"
+    '<ellipse cx="288" cy="43" rx="9" ry="4" fill="#071526"/>'
+    "</svg>"
+)
+
 
 HTML = r"""<!doctype html>
 <html lang="en">
@@ -204,6 +220,11 @@ __NAV_CSS__
     .wc-box-line { margin: 0; font-size: 16px; font-weight: 750; }
     .wc-box-total { margin: 0; font-size: 15px; font-weight: 650; }
     .wc-box-closers .wc-box-total { color: #c5d0de; }
+    .wc-extra { position: relative; z-index: 1; width: min(100%, 822px); margin: 22px auto 0; padding: 16px 24px; text-align: center; border: 2px solid #e2b14a; background: rgba(16, 36, 63, 0.92); color: #f7f4ea; }
+    .wc-extra-kicker { margin: 0; color: var(--gold); font-size: 13px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
+    .wc-extra-line { margin: 8px 0 0; font-family: Georgia, "Iowan Old Style", Palatino, serif; font-size: 26px; font-weight: 700; line-height: 1.2; }
+    .wc-extra-line b { color: var(--gold); }
+    .wc-extra-note { margin: 8px 0 0; color: #c5d0de; font-size: 14px; font-weight: 650; }
     .wc-status, .wc-note { position: relative; z-index: 1; margin: 18px 28px 0; color: #d5deea; font-size: 15px; font-weight: 650; }
     .wc-status.alert, .wc-note { color: #ffe08a; }
     .wc-boards { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 22px; padding: 8px 28px 0; }
@@ -223,12 +244,23 @@ __NAV_CSS__
     .wc-of, .wc-avg { margin: 6px 0 0; color: #d5deea; font-size: 14px; font-weight: 650; }
     .wc-empty { background: rgba(7, 21, 38, 0.72); border: 1px dashed #2c5270; border-radius: 16px; padding: 22px 16px; color: #ffe08a; font-weight: 700; }
     #asOf { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .wc-plane-layer { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 40; contain: strict; }
+    .wc-plane { position: absolute; left: 0; top: 24vh; width: 320px; height: 90px; opacity: 0; filter: drop-shadow(0 6px 10px rgba(7, 21, 38, 0.45)); will-change: transform, opacity; animation: wc-fly 3.4s cubic-bezier(0.35, 0.1, 0.55, 0.9) 0.4s 1 both; }
+    @keyframes wc-fly {
+      0% { transform: translate3d(-340px, 14vh, 0) rotate(-4deg); opacity: 0; }
+      8% { opacity: 1; }
+      92% { opacity: 1; }
+      100% { transform: translate3d(calc(100vw + 20px), -12vh, 0) rotate(-4deg); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) { .wc-plane-layer { display: none; } }
+    @media (max-width: 480px) { .wc-plane { width: 200px; height: 56px; top: 18vh; } }
     @container wc (min-width: 481px) and (max-width: 1253px) {
       .wc-hero { display: flex; flex-direction: column; }
       .wc-hero-top { order: 1; }
       .wc-hero-copy { order: 2; }
       .wc-sun { position: relative; order: 3; top: auto; right: auto; align-self: flex-end; width: 180px; height: 180px; margin: 16px 28px 0 0; z-index: 1; }
       .wc-qualify { order: 4; margin-top: 16px; }
+      .wc-extra { order: 5; }
     }
     @media (max-width: 480px) {
       .wc-sun { display: none; }
@@ -237,11 +269,14 @@ __NAV_CSS__
       .wc-hero-top { flex-wrap: wrap; }
       .wc-conference { text-align: left; letter-spacing: 0.08em; }
       .wc-kicker { letter-spacing: 0.12em; }
+      .wc-extra { padding: 14px 14px; }
+      .wc-extra-line { font-size: 21px; }
     }
   </style>
 </head>
 <body data-oc-native-filters="1">
   __NAV_HTML__
+  <div class="wc-plane-layer" id="wcPlaneLayer" aria-hidden="true">__PLANE__</div>
   <div class="wrap wc">
     <header class="wc-hero">
       __SUN__
@@ -261,7 +296,7 @@ __NAV_CSS__
           <p class="wc-box-kicker">Qualify · Setters</p>
           <p class="wc-box-num">13</p>
           <p class="wc-box-line">demos a month, on average</p>
-          <p class="wc-box-total">≈ 39 demos total</p>
+          <p class="wc-box-total">≈ 39 demos total · FMAs only</p>
         </article>
         <article class="wc-box wc-box-closers">
           <p class="wc-box-kicker">Qualify · Closers</p>
@@ -270,12 +305,17 @@ __NAV_CSS__
           <p class="wc-box-total">≈ 33 sales total</p>
         </article>
       </div>
+      <div class="wc-extra">
+        <p class="wc-extra-kicker">Extra credit</p>
+        <p class="wc-extra-line"><b>0.5</b> per efficiency sale · <b>1</b> per recruit</p>
+        <p class="wc-extra-note">Counted here only. Not added to the totals below. Demos are FMAs only.</p>
+      </div>
     </header>
     <p id="wcStatus" class="wc-status" role="status">Loading the leaderboard…</p>
     <p id="wcRosterNote" class="wc-note" hidden></p>
     <div class="wc-boards">
       <section aria-labelledby="wcSettersTitle">
-        <h2 id="wcSettersTitle">Top demos</h2>
+        <h2 id="wcSettersTitle">Top FMA demos</h2>
         <p class="wc-legend">Window total, then average per 31 days so far. Qualify at 39 demos.</p>
         <div id="wcSetters" class="wc-list"></div>
       </section>
@@ -292,6 +332,16 @@ __NAV_CSS__
       var WC = (function () {
 __LOGIC_JS__
         return WinterContest;
+      })();
+      (function flyOnce() {
+        var layer = document.getElementById("wcPlaneLayer");
+        if (!layer) return;
+        var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var plane = layer.querySelector(".wc-plane");
+        if (reduced || !plane) { layer.remove(); return; }
+        var done = function () { if (layer.parentNode) layer.parentNode.removeChild(layer); };
+        plane.addEventListener("animationend", done);
+        window.setTimeout(done, 6000);
       })();
       var bloomParents = new Set(__BLOOM_ORIGINS__);
       var DEMO_URL = "__DEMO_QUERY__";
@@ -409,7 +459,7 @@ __BLOOM_FRAME__
           return;
         }
         if (!board || !board.people || !board.people.length) {
-          var quiet = board && board.unit === "sales" ? "No sales in this window yet." : "No demos in this window yet.";
+          var quiet = board && board.unit === "sales" ? "No sales in this window yet." : "No FMA demos in this window yet.";
           if (board && board.avgReason) quiet = quiet + " " + board.avgReason;
           node.innerHTML = emptyBox(quiet);
           return;
@@ -497,14 +547,14 @@ __BLOOM_FRAME__
           }).filter(function (row) { return row.name; });
           if (!roster.length) rosterUnavailable = true;
         }
+        if (demoMap && rosterUnavailable) {
+          problems.push("The FMA roster did not load. Demos are FMAs only, so no demo counts to show.");
+        }
         var setters = demoMap ? WC.buildSetters({ today: today, demos: demoMap, roster: roster, rosterUnavailable: rosterUnavailable }) : null;
         var closers = salesMap ? WC.buildClosers({ today: today, sales: salesMap }) : null;
-        renderBoard(document.getElementById("wcSetters"), setters, demoMap ? "" : (problems[0] || "Demos did not load (missing). No counts to show."));
+        var settersMissing = !demoMap ? (problems[0] || "Demos did not load (missing). No counts to show.") : (rosterUnavailable ? "The FMA roster did not load. Demos are FMAs only, so no demo counts to show." : "");
+        renderBoard(document.getElementById("wcSetters"), setters, settersMissing);
         renderBoard(document.getElementById("wcClosers"), closers, salesMap ? "" : problems.filter(function (line) { return line.indexOf("Sales") === 0; })[0] || "Sales did not load (missing). No counts to show.");
-        if (rosterUnavailable && demoMap) {
-          rosterNote.hidden = false;
-          rosterNote.textContent = "Roster names are unavailable. Names below are the demo breakdown last names.";
-        }
         var avgNote = (setters && setters.avgReason) || (closers && closers.avgReason) || "";
         if (problems.length) {
           setStatus(problems.join(" "), true);
@@ -539,6 +589,7 @@ def render_page() -> str:
         .replace("__LOGIC_JS__", logic)
         .replace("__DEMO_QUERY__", DEMO_QUERY)
         .replace("__SALES_QUERY__", SALES_QUERY)
+        .replace("__PLANE__", PLANE_SVG)
         .replace("__SUN__", SUN_SVG)
         .replace("__SMILE__", SMILE_SVG)
         .replace("__PALM_LEFT__", PALM_SVG.replace('class="wc-palm"', 'class="wc-palm left"', 1))

@@ -43,6 +43,7 @@ if str(METRICS_DIR) not in sys.path:
 from lead_gen_source import inbound_source_label, is_inbound_lead_source
 from sweeper_rehash_attribution import (
     is_blank_last_name,
+    stage_is_one_legger,
     sweeper_ran_and_demos,
     sweeper_rehash_last_name,
 )
@@ -195,7 +196,11 @@ def sweeper_ran(demo_payload: dict[str, Any]) -> tuple[int, int]:
 
 
 def split_leads(raws: list, sources: dict[str, str], start_local, end_local) -> dict[str, int]:
-    """raws: inbound_cac RawInboundOpp. sources: opportunity id -> lead gen source."""
+    """raws: inbound_cac RawInboundOpp. sources: opportunity id -> lead gen source.
+
+    A refunded lead (Lead Locker stage Refunded) is in neither channel, whatever
+    its Lead Gen Source says.
+    """
     inbound: set[str] = set()
     three_pl: set[str] = set()
     for raw in raws:
@@ -204,17 +209,78 @@ def split_leads(raws: list, sources: dict[str, str], start_local, end_local) -> 
         oid = raw.opportunity_id
         if not oid:
             continue
-        if is_inbound_lead_source(sources.get(oid)):
+        if is_inbound_lead_source(sources.get(oid)) and not raw.refunded:
             inbound.add(oid)
-        elif raw.bucket and not raw.refunded:
+        elif raw.bucket and not raw.refunded and not is_inbound_lead_source(sources.get(oid)):
             three_pl.add(oid)
     return {"Inbound": len(inbound), "3PL": len(three_pl)}
 
 
-def compute_leads(db, start_local, end_local) -> dict[str, int]:
+def lead_contact_states(raws: list) -> dict[str, dict[str, bool]]:
+    """contactId -> what the Inbound/Lead Locker pipeline holds for that contact.
+
+    live = an opportunity that is not refunded, bucket = a non-refunded Lead Locker /
+    Solar Reviews title, refunded = a Refunded opportunity. Any creation date.
+    """
+    out: dict[str, dict[str, bool]] = {}
+    for raw in raws:
+        cid = str(getattr(raw, "contact_id", "") or "").strip()
+        if not cid:
+            continue
+        state = out.setdefault(cid, {"live": False, "bucket": False, "refunded": False})
+        if raw.refunded:
+            state["refunded"] = True
+        else:
+            state["live"] = True
+            if raw.bucket:
+                state["bucket"] = True
+    return out
+
+
+def split_lead_demos(demo_rows: list, contacts: dict[str, dict[str, bool]]) -> dict[str, int]:
+    """Demos for the same leads split_leads counts, month to date.
+
+    A demo is Appointment Outcome Sit. A One Legger is never a demo, a filled
+    Sweeper/Rehash Last Name is never Ollie's, and a contact counts once, on its
+    first Sit. The contact's channel follows the lead split: Lead Gen Source
+    Inbound (incl. Facebook Quick Form) is Inbound, and any other source whose
+    contact holds a non-refunded Lead Locker / Solar Reviews lead is 3PL. A contact
+    labelled 3PL with no Lead Locker opportunity still counts as 3PL. A contact
+    whose Lead Locker opportunities are all refunded is in neither channel.
+    """
+    first: dict[str, tuple[str, str]] = {}
+    for row in demo_rows or []:
+        if not isinstance(row, dict) or row.get("disposition") != "Sit":
+            continue
+        if stage_is_one_legger(row.get("pipelineStageName") or row.get("pipelineStage") or row.get("stageName")):
+            continue
+        if filled(row.get("sweeperRehashLastName")):
+            continue
+        cid = str(row.get("contactId") or "").strip()
+        key = cid or "opp:" + str(row.get("opportunityId") or "")
+        if key == "opp:":
+            continue
+        when = str(row.get("frozenAppointmentOccurredAt") or row.get("appointmentOccurredAt") or "")
+        kept = first.get(key)
+        if kept is None or (when and (not kept[0] or when < kept[0])):
+            first[key] = (when, str(row.get("lead_source") or ""))
+    out = {"Inbound": 0, "3PL": 0}
+    for key, (_, source) in first.items():
+        state = contacts.get(key) or {"live": False, "bucket": False, "refunded": False}
+        if state["refunded"] and not state["live"]:
+            continue
+        if is_inbound_lead_source(source):
+            out["Inbound"] += 1
+        elif state["bucket"] or source.strip().casefold() in ("3pl", "3p", "threepl"):
+            out["3PL"] += 1
+    return out
+
+
+def compute_leads(db, start_local, end_local, opps: list | None = None) -> dict[str, int]:
     import inbound_cac as ic
 
-    opps = ic.load_inbound_opps(db)
+    if opps is None:
+        opps = ic.load_inbound_opps(db)
     raws, contact_of = [], {}
     for opp in opps:
         raw = ic.raw_from_opp(opp, NY)
@@ -229,6 +295,13 @@ def compute_leads(db, start_local, end_local) -> dict[str, int]:
         for oid, cid in contact_of.items()
     }
     return split_leads(raws, sources, start_local, end_local)
+
+
+def compute_lead_demos(opps: list, demo_payload: dict[str, Any]) -> dict[str, int]:
+    import inbound_cac as ic
+
+    raws = [ic.raw_from_opp(opp, NY) for opp in opps]
+    return split_lead_demos(demo_payload.get("rows") or [], lead_contact_states(raws))
 
 
 def parse_date_range(start: str | None, end: str | None) -> tuple[str | None, str | None]:
@@ -310,15 +383,31 @@ def compute_channel_goals(db, *, year: int, month: int, start: str | None = None
             f_created = ex.submit(compute, db, MetricContract(), year=year, month=month, pipeline_scope="all", include_rebooks=True)
             f_demo = ex.submit(demo_rate.build_payload, db, year, month, {})
             f_sales = ex.submit(compute_sales, db, SalesMetricContract(), year=year, month=month, tz="America/New_York", on_sale=on_sale)
-        f_leads = ex.submit(compute_leads, db, start_local, end_local)
+        def lead_job():
+            import inbound_cac as ic
+
+            opps = ic.load_inbound_opps(db)
+            try:
+                return opps, compute_leads(db, start_local, end_local, opps=opps)
+            except Exception:
+                return opps, {"Inbound": None, "3PL": None}
+
+        f_leads = ex.submit(lead_job)
         created = f_created.result()
         demo_payload = f_demo.result()
         ran, demos = sweeper_ran(demo_payload)
         f_sales.result()
+        lead_opps = None
         try:
-            leads: dict[str, Any] = f_leads.result()
+            lead_opps, leads = f_leads.result()
         except Exception:
             leads = {"Inbound": None, "3PL": None}
+        try:
+            lead_demos: dict[str, Any] = (
+                compute_lead_demos(lead_opps, demo_payload) if lead_opps is not None else {"Inbound": None, "3PL": None}
+            )
+        except Exception:
+            lead_demos = {"Inbound": None, "3PL": None}
 
     return {
         "metric": "channel_goals",
@@ -332,12 +421,14 @@ def compute_channel_goals(db, *, year: int, month: int, start: str | None = None
         "goals": CHANNEL_GOALS,
         "leads_channels": list(LEADS_CHANNELS),
         "leads": leads,
+        "lead_demos": lead_demos,
         "self_gen": self_gen_actuals(created, demo_payload, self_sold),
         "sweeper": {"appointments": sweeper_created(created), "ran": ran, "demos": demos, "sales": len(sold)},
         "contract": {
             "sweeper": "Sweeper/Rehash Last Name filled (any name), contact then opportunity",
-            "leads_inbound": "Inbound/Lead Locker pipeline opps created in month whose Lead Gen Source counts as Inbound, including Facebook Quick Form and FB Quick Form",
+            "leads_inbound": "Non-refunded Inbound/Lead Locker pipeline opps created in month whose Lead Gen Source counts as Inbound, including Facebook Quick Form and FB Quick Form",
             "leads_3pl": "Remaining non-refunded Lead Locker / Solar Reviews title-bucket opps created in month",
+            "lead_demos": "Demos (Appointment Outcome Sit, one per contact, never a One Legger, never a filled Sweeper/Rehash Last Name) for the same leads: Lead Gen Source Inbound is Inbound, any other source with a non-refunded Lead Locker / Solar Reviews lead is 3PL, contacts whose Lead Locker opportunities are all refunded are left out",
             "self_gen": "Lead Gen Source Self Gen, or setter last name equals the opportunity owner's last name (case-insensitive), which overrides any other Lead Gen Source. A filled Sweeper/Rehash Last Name is never Self Gen. Appointments also add consultant Booking Hub rebooks (opportunities_created self_gen_rebooks, split from_rebook), at most one per contact and never a contact already counted through createdAt.",
             "demo_rate": "demos / appointments ran",
             "opp2prelim": "sales / appointments ran",

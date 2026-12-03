@@ -1592,9 +1592,9 @@ class StageAlignmentTests(unittest.TestCase):
             "Funding Allocations",
             "Payment",
         }
-        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Submission"], "Enrollment Acceptance")
-        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Started"], "Enrollment Acceptance")
-        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Review"], "Enrollment Acceptance")
+        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Submission"], "Workscope Submission")
+        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Started"], "Workscope Submission")
+        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Review"], "Workscope Review")
         self.assertTrue(set(NYHEP_STAGE_TARGET.values()) <= live)
 
     def test_provisional_approval_and_final_technical_review_get_their_own_stage(self):

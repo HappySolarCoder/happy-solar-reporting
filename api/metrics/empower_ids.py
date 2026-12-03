@@ -112,17 +112,17 @@ GHL_ONLY_STAGE_NAMES = (
 GHL_ONLY_STAGE_IDS = frozenset(GHL_STAGE_ID_BY_NAME[name] for name in GHL_ONLY_STAGE_NAMES)
 
 # NYHEP step -> GHL stage name. EmPower+ steps map to the stage of the same
-# name. Comfort Home / REA steps (held by program when labeled) point at the
-# nearest stage that still exists in the live pipeline. Assessment steps used
-# to map to Audit Confirmed / Awaiting Results; those GHL-only stages were
-# removed Dec 2, 2026, so they now map to Enrollment Acceptance.
+# name. Comfort Home and REA steps map to the EmPower+ stage with the same role
+# (Stage Guide): the assessment is the audit/workscope step, CLEAResult's
+# Assessment Review is the workscope review. Every target is a live stage.
 NYHEP_STAGE_TARGET = {
+    "Customer Application": "Portal Creation Needed",
     "Create an Enrollment": "Portal Creation Needed",
     "Contractor Assignment": "Contractor Assignment",
     "Enrollment Acceptance": "Enrollment Acceptance",
-    "Assessment Submission": "Enrollment Acceptance",
-    "Assessment Started": "Enrollment Acceptance",
-    "Assessment Review": "Enrollment Acceptance",
+    "Assessment Submission": "Workscope Submission",
+    "Assessment Started": "Workscope Submission",
+    "Assessment Review": "Workscope Review",
     "Workscope Submission": "Workscope Submission",
     "Workscope Review": "Workscope Review",
     "Provisional Approval": "Provisional Approval",

@@ -197,7 +197,7 @@ def evaluate_subject(subject: dict, as_of: date) -> list[dict]:
         return breaches
 
     if _in_stage(subject, "Enrollment Acceptance", "Enrollment Accepted"):
-        on_todo = bool(subject.get("on_todo")) or _ghl_name(subject) == "Enrollment Accepted"
+        on_todo = bool(subject.get("on_todo")) or _ghl_name(subject) in {"Enrollment Accepted", "Enrollment Acceptance"}
         if on_todo:
             severity = "red" if stage_bd >= 3 else "warn"
             channels = ["text", "task"] if stage_bd >= 3 else ["task"]

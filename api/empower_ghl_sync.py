@@ -113,10 +113,11 @@ WRITABLE_FIELDS = frozenset(WRITABLE_FIELD_IDS)
 NEVER_WRITE_FIELD_IDS = frozenset({FIELD_STALL, FIELD_STEP_SINCE, FIELD_EMPOWER_YES})
 PUT_BODY_KEYS = frozenset({"customFields", "pipelineStageId"})
 
-# Comfort Home enrollment that is linked to an Empower+ opportunity. This sync
-# must not move it or write its fields. Program text is also checked.
-HELD_ENROLLMENT_IDS = frozenset({"1176564"})
-HELD_OPP_IDS = frozenset({"JKz9f2thfRtVeXtFGA4y"})
+# Remaining do-not-move ids. Evan (Dec 2, 2026, 7:56 PM) lifted the hold on
+# JKz9f2thfRtVeXtFGA4y and enrollment 1176564 so they follow the portal.
+# Comfort Home / REA program text is still checked in _hold_reason.
+HELD_ENROLLMENT_IDS = frozenset()
+HELD_OPP_IDS = frozenset()
 
 # Comfort Home "Install Started" shares the Final Project Submission stage. The plan always shows this flag.
 COLLAPSED_STAGE_STEPS = ("Final Project Submission", "Install Started")

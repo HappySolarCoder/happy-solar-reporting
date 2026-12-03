@@ -92,8 +92,10 @@ GHL_STAGE_LEGACY_NAMES = {
     "Paid": "Payment",
 }
 
-# GHL-only working stages after Portal Creation Needed. The sync never moves an
-# opportunity out of one of these (Evan, Dec 2, 2026: leave them alone).
+# GHL-only working stages after Portal Creation Needed that still exist in the
+# pipeline. Evan (Dec 2, 2026, 6:49 PM) asked for them to be removed; the ones
+# a workflow or a held opportunity still uses stay until that is cleared. The
+# sync treats them like any other stage (exact match to the portal).
 GHL_ONLY_STAGE_NAMES = (
     "Income Documents Needed",
     "Awaiting Income Qualification",

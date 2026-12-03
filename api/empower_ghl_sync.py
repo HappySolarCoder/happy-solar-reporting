@@ -10,8 +10,8 @@ Stage rule (Evan, Dec 2 2026): Portal Creation Needed is GHL-only. While the
 portal step still maps to it (Create an Enrollment), the opportunity stays
 where it is. Once the portal is past that point, the GHL stage must equal the
 mapped portal stage (GHL stages after Portal Creation carry the portal step
-names), so the opportunity is moved forward or back to match. Opportunities in
-GHL-only working stages (intake, audit/sales, install sub-steps) are left alone.
+names), so the opportunity is moved forward or back to match, including out
+of any GHL-only working stage that still exists.
 
 Auto-create stays off unless EMPOWER_AUTO_CREATE_OPPS is the string "true".
 Created opportunities are posted to GoHighLevel only. They are not inserted
@@ -62,7 +62,6 @@ from metrics.empower_ids import (
     GHL_STAGE_ID_BY_NAME,
     GHL_STAGE_INDEX,
     GHL_STAGE_NAME,
-    GHL_ONLY_STAGE_IDS,
     GHL_STAGES,
     GHL_USER_AGENT,
     NYHEP_STAGE_POS,
@@ -332,8 +331,9 @@ def portal_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
 
     Nothing moves while the portal step maps to Portal Creation Needed or an
     earlier stage. Past that point the opportunity is moved to the mapped
-    stage, forward or back. An opportunity in a GHL-only working stage
-    (GHL_ONLY_STAGE_IDS, including Audit Cancelled) is never moved out of it.
+    stage, forward or back, including out of GHL-only working stages (Evan,
+    Dec 2 2026 6:49 PM: exact match for every stage after Portal Creation).
+    Held enrollments/opps, Comfort Home, REA and other pipelines never move.
     """
     if not is_empower_opp(opp):
         return "", "other_pipeline"
@@ -343,25 +343,20 @@ def portal_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
     if held:
         return "", held
     current_id = _stage_id(opp)
-    if current_id == GHL_STAGE_ID_BY_NAME["Audit Cancelled"]:
-        return "", "audit_cancelled"
     step = _text(project.get("step"))
     mapped_pos = NYHEP_STAGE_POS.get(step)
     if mapped_pos is None:
         return "", "unmapped_step"
     if mapped_pos <= PORTAL_CREATION_POS:
         return "", "portal_creation"
-    if current_id in GHL_ONLY_STAGE_IDS and current_id != mapped_stage_id(step):
-        # GHL-only working stage (intake, audit/sales, install sub-steps): left alone.
-        return "", "ghl_only_stage"
     current_pos = GHL_STAGE_INDEX.get(current_id)
     if current_pos is None:
         return "", "unknown_current_stage"
     if mapped_pos == current_pos:
         return "", "in_sync"
     stage_id = mapped_stage_id(step)
-    if not stage_id or stage_id == GHL_STAGE_ID_BY_NAME["Audit Cancelled"]:
-        return "", "audit_cancelled"
+    if not stage_id:
+        return "", "unmapped_step"
     return stage_id, ""
 
 

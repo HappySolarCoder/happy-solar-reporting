@@ -1007,7 +1007,7 @@ class ForwardStageMoveTests(unittest.TestCase):
         self.assertEqual(flags[0]["step"], "Final Project Submission")
         self.assertEqual(flags[0]["mappedStage"], "Final Project Submission")
 
-    def test_unmapped_audit_cancelled_and_closed_ghl_do_not_move(self):
+    def test_unmapped_and_closed_ghl_do_not_move_audit_cancelled_matches_portal(self):
         projects = [
             _open_project("E-MAP", step="Not A Portal Step", stepStatus=""),
             _open_project("E-AUD"),
@@ -1025,12 +1025,13 @@ class ForwardStageMoveTests(unittest.TestCase):
             moves=True,
         )
         by_opp = {put["oppId"]: put["body"] for put in plan["puts"]}
-        for body in by_opp.values():
-            self._assert_body(body)
-        self.assertNotIn("pipelineStageId", json.dumps(plan["puts"]))
+        self._assert_body(by_opp["opp-map"])
+        self._assert_body(by_opp["opp-won"])
+        # Exact match (Dec 2, 6:49 PM): Audit Cancelled is no longer a hold.
+        self._assert_body(by_opp["opp-aud"], stage_id=WORKSCOPE_SUBMITTED)
         reasons = {row["oppId"]: row["reason"] for row in plan["stageSkips"]}
         self.assertEqual(reasons["opp-map"], "unmapped_step")
-        self.assertEqual(reasons["opp-aud"], "audit_cancelled")
+        self.assertNotIn("opp-aud", reasons)
         self.assertEqual(reasons["opp-won"], "ghl_not_open")
         mapped_ids = {row["id"] for row in by_opp["opp-map"]["customFields"]}
         self.assertNotIn(FIELD_STEP_STATUS, mapped_ids)
@@ -1174,10 +1175,8 @@ class ForwardStageMoveTests(unittest.TestCase):
         self.assertNotIn(HELD_OPP, {put["oppId"] for put in plan["puts"]})
         holds = {row["enrollmentId"]: row["reason"] for row in plan["stageSkips"]}
         self.assertEqual(holds[HELD_ENROLLMENT], "held_enrollment")
-        ghl_only_from = {row[0] for row in DEC1_LINKED if row[2] in GHL_ONLY_STAGE_NAMES}
-        self.assertEqual(ghl_only_from, {"1176845", "1175522"})
-        for enrollment_id in ghl_only_from:
-            self.assertEqual(holds[enrollment_id], "ghl_only_stage")
+        # Exact match (Dec 2, 6:49 PM): opps in GHL-only stages move too.
+        ghl_only_from = set()
         for put in plan["puts"]:
             enrollment_id = put["enrollmentId"]
             due = {row[0]: row[3] for row in DEC1_LINKED}[enrollment_id]
@@ -1213,7 +1212,7 @@ class ForwardStageMoveTests(unittest.TestCase):
             opp["customFields"].append(_yes_field())
         second = self._run(projects, opps, links, moves=True)
         self.assertEqual(second["puts"], [])
-        self.assertTrue(all(row["reason"] == ("ghl_only_stage" if row["enrollmentId"] in ghl_only_from else "in_sync") for row in second["stageSkips"] if row["enrollmentId"] in {item[0] for item in DEC1_LINKED}))
+        self.assertTrue(all(row["reason"] == "in_sync" for row in second["stageSkips"] if row["enrollmentId"] in {item[0] for item in DEC1_LINKED}))
 
         third = self._run(projects, opps, links, moves=True, now=datetime(2026, 12, 2, 9, 0, tzinfo=PHOENIX))
         self.assertEqual({put["oppId"] for put in third["puts"]}, {row[1] for row in DEC1_LINKED})
@@ -1558,15 +1557,21 @@ class StageAlignmentTests(unittest.TestCase):
             self.assertEqual(GHL_STAGE_ID_BY_NAME[name], stage_id)
         self.assertEqual(len(GHL_STAGES), 22)
 
-    def test_opps_in_ghl_only_stages_are_never_pulled_out(self):
+    def test_opps_in_ghl_only_stages_are_moved_to_the_portal_stage(self):
         from metrics.empower_ids import EMPOWER_PIPELINE_ID, GHL_STAGE_ID_BY_NAME
 
         for stage in GHL_ONLY_STAGE_NAMES:
             for step in ("Workscope Submission", "Workscope Review", "Payment"):
                 opp = {"id": "o", "pipelineId": EMPOWER_PIPELINE_ID, "pipelineStageId": GHL_STAGE_ID_BY_NAME[stage], "status": "open"}
                 stage_id, reason = empower_ghl_sync.portal_pipeline_stage_id({"id": "E", "step": step, "status": "Open"}, opp)
-                self.assertEqual(stage_id, "")
-                self.assertIn(reason, {"ghl_only_stage", "audit_cancelled"})
+                self.assertEqual((stage_id, reason), (GHL_STAGE_ID_BY_NAME[step], ""))
+
+    def test_held_opp_in_ghl_only_stage_still_never_moves(self):
+        from metrics.empower_ids import EMPOWER_PIPELINE_ID, GHL_STAGE_ID_BY_NAME
+
+        opp = {"id": HELD_OPP, "pipelineId": EMPOWER_PIPELINE_ID, "pipelineStageId": GHL_STAGE_ID_BY_NAME["Sales Appointment Demo"], "status": "open"}
+        stage_id, reason = empower_ghl_sync.portal_pipeline_stage_id({"id": "E-X", "step": "Workscope Review", "status": "Open"}, opp)
+        self.assertEqual((stage_id, reason), ("", "held_opp"))
 
     def test_provisional_approval_and_final_technical_review_get_their_own_stage(self):
         from metrics.empower_ids import EMPOWER_PIPELINE_ID, GHL_STAGE_ID_BY_NAME

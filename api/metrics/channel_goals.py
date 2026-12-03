@@ -238,15 +238,17 @@ def lead_contact_states(raws: list) -> dict[str, dict[str, bool]]:
 
 
 def split_lead_demos(demo_rows: list, contacts: dict[str, dict[str, bool]]) -> dict[str, int]:
-    """Demos for the same leads split_leads counts, month to date.
+    """Demos from the same channels split_leads counts, month to date.
 
     A demo is Appointment Outcome Sit. A One Legger is never a demo, a filled
     Sweeper/Rehash Last Name is never Ollie's, and a contact counts once, on its
-    first Sit. The contact's channel follows the lead split: Lead Gen Source
-    Inbound (incl. Facebook Quick Form) is Inbound, and any other source whose
-    contact holds a non-refunded Lead Locker / Solar Reviews lead is 3PL. A contact
-    labelled 3PL with no Lead Locker opportunity still counts as 3PL. A contact
-    whose Lead Locker opportunities are all refunded is in neither channel.
+    first Sit. The contact has to hold a lead in the Inbound/Lead Locker
+    pipeline that is not refunded, and its channel follows the lead split:
+    Lead Gen Source Inbound (incl. Facebook Quick Form) is Inbound, and any
+    other source whose lead has a Lead Locker / Solar Reviews title is 3PL. A
+    contact with no such lead, or whose Lead Locker opportunities are all
+    refunded, is in neither channel. The lead itself may have been created in an
+    earlier month; leads are counted by creation month and demos by Sit month.
     """
     first: dict[str, tuple[str, str]] = {}
     for row in demo_rows or []:
@@ -266,12 +268,12 @@ def split_lead_demos(demo_rows: list, contacts: dict[str, dict[str, bool]]) -> d
             first[key] = (when, str(row.get("lead_source") or ""))
     out = {"Inbound": 0, "3PL": 0}
     for key, (_, source) in first.items():
-        state = contacts.get(key) or {"live": False, "bucket": False, "refunded": False}
-        if state["refunded"] and not state["live"]:
+        state = contacts.get(key)
+        if not state or not state["live"]:
             continue
         if is_inbound_lead_source(source):
             out["Inbound"] += 1
-        elif state["bucket"] or source.strip().casefold() in ("3pl", "3p", "threepl"):
+        elif state["bucket"]:
             out["3PL"] += 1
     return out
 
@@ -428,7 +430,7 @@ def compute_channel_goals(db, *, year: int, month: int, start: str | None = None
             "sweeper": "Sweeper/Rehash Last Name filled (any name), contact then opportunity",
             "leads_inbound": "Non-refunded Inbound/Lead Locker pipeline opps created in month whose Lead Gen Source counts as Inbound, including Facebook Quick Form and FB Quick Form",
             "leads_3pl": "Remaining non-refunded Lead Locker / Solar Reviews title-bucket opps created in month",
-            "lead_demos": "Demos (Appointment Outcome Sit, one per contact, never a One Legger, never a filled Sweeper/Rehash Last Name) for the same leads: Lead Gen Source Inbound is Inbound, any other source with a non-refunded Lead Locker / Solar Reviews lead is 3PL, contacts whose Lead Locker opportunities are all refunded are left out",
+            "lead_demos": "Demos in the month (Appointment Outcome Sit, one per contact, never a One Legger, never a filled Sweeper/Rehash Last Name) from contacts holding a non-refunded Inbound/Lead Locker lead: Lead Gen Source Inbound is Inbound, any other source whose lead has a Lead Locker / Solar Reviews title is 3PL; refunded-only and non-lead contacts are left out",
             "self_gen": "Lead Gen Source Self Gen, or setter last name equals the opportunity owner's last name (case-insensitive), which overrides any other Lead Gen Source. A filled Sweeper/Rehash Last Name is never Self Gen. Appointments also add consultant Booking Hub rebooks (opportunities_created self_gen_rebooks, split from_rebook), at most one per contact and never a contact already counted through createdAt.",
             "demo_rate": "demos / appointments ran",
             "opp2prelim": "sales / appointments ran",

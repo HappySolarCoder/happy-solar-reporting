@@ -92,6 +92,11 @@ class ChannelGoalsTests(unittest.TestCase):
             "refunded-inbound": {"live": False, "bucket": False, "refunded": True},
             "mixed": {"live": True, "bucket": True, "refunded": True},
             "form": {"live": True, "bucket": False, "refunded": False},
+            "form-ll-title": {"live": True, "bucket": True, "refunded": False},
+            "untitled-other": {"live": True, "bucket": False, "refunded": False},
+            "ol": {"live": True, "bucket": True, "refunded": False},
+            "nosit": {"live": True, "bucket": True, "refunded": False},
+            "sw": {"live": True, "bucket": True, "refunded": False},
         }
         rows = [
             row("ll", "3PL"),
@@ -100,17 +105,21 @@ class ChannelGoalsTests(unittest.TestCase):
             row("refunded-inbound", "Inbound"),
             row("mixed", "3PL"),
             row("form", "Inbound"),
-            row("form2", "Inbound"),  # not in the pipeline at all: Lead Gen Source decides
-            row("nopipe", "3PL"),  # labelled 3PL, no Lead Locker opportunity
-            row("doors", "Doors"),  # never a lead
+            row("form-ll-title", "Inbound"),  # Inbound by source wins over a Lead Locker title
+            row("untitled-other", "Doors"),  # in the pipeline but not a Lead Locker / Solar Reviews title and not Inbound
+            row("form2", "Inbound"),  # no Inbound/Lead Locker lead at all: not in the lead count, so not a demo here
+            row("nopipe", "3PL"),  # labelled 3PL but holds no lead: same
+            row("doors", "Doors"),
             row("ll", "3PL", opportunityId="again", frozenAppointmentOccurredAt="2026-12-03T09:00:00-05:00"),
             row("ol", "3PL", pipelineStageName="One Legger"),
             row("nosit", "3PL", disposition="No Sit"),
             row("sw", "3PL", sweeperRehashLastName="Diamond"),
         ]
-        self.assertEqual(cg.split_lead_demos(rows, contacts), {"Inbound": 2, "3PL": 4})
+        self.assertEqual(cg.split_lead_demos(rows, contacts), {"Inbound": 2, "3PL": 3})
         # One demo per contact: the earliest Sit wins and the contact is counted once.
-        self.assertEqual(cg.split_lead_demos([row("a", "Inbound"), row("a", "3PL", opportunityId="later", frozenAppointmentOccurredAt="2026-12-05T09:00:00-05:00")], {}), {"Inbound": 1, "3PL": 0})
+        live = {"a": {"live": True, "bucket": True, "refunded": False}}
+        later = row("a", "3PL", opportunityId="later", frozenAppointmentOccurredAt="2026-12-05T09:00:00-05:00")
+        self.assertEqual(cg.split_lead_demos([later, row("a", "Inbound")], live), {"Inbound": 1, "3PL": 0})
         self.assertEqual(cg.split_lead_demos([], {}), {"Inbound": 0, "3PL": 0})
 
     def test_lead_demo_sources_follow_the_lead_source_rule(self):
@@ -120,8 +129,9 @@ class ChannelGoalsTests(unittest.TestCase):
 
         rows = [row("a", "Facebook Quick Form"), row("b", "FB Quick Form"), row("c", "Inbound"),
                 row("d", "Website Inbound"), row("e", "Direct"), row("f", "Booking Hub"), row("g", "3PL/Inbound"), row("h", "Doors")]
-        # None of d-h hold a Lead Locker lead, so only a-c are in a lead channel.
-        self.assertEqual(cg.split_lead_demos(rows, {}), {"Inbound": 3, "3PL": 0})
+        # Every contact holds an Inbound/Lead Locker lead with no Lead Locker title, so only the Inbound sources count.
+        contacts = {cid: {"live": True, "bucket": False, "refunded": False} for cid in "abcdefgh"}
+        self.assertEqual(cg.split_lead_demos(rows, contacts), {"Inbound": 3, "3PL": 0})
 
     def test_lead_contact_states(self):
         def raw(cid, bucket="Lead Locker", refunded=False):

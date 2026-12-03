@@ -435,6 +435,36 @@ class IngestTests(unittest.TestCase):
         # Two latest/snapshot writes per post, plus one event document per enrollment on the first post only.
         self.assertEqual(len(db.writes), 4 + len(FIXTURE["projects"]))
 
+    def test_dropped_row_is_carried_at_its_hidden_step(self):
+        from metrics.nyhep_hidden_steps import NYHEP_NEXT_STEP
+
+        db = FakeDb()
+        drop = next(
+            p for p in FIXTURE["projects"]
+            if str(p.get("status")).lower() == "open" and p.get("step") in NYHEP_NEXT_STEP
+        )
+        later = dict(FIXTURE)
+        later["snapshot"] = "2026-11-18_pm"
+        later["history"] = []
+        later["projects"] = [p for p in FIXTURE["projects"] if p["id"] != drop["id"]]
+        auth = {"Authorization": f"Bearer {INGEST_SECRET}"}
+        with patch.dict(os.environ, {"NYHEP_INGEST_SECRET": INGEST_SECRET}):
+            with patch.object(ingest, "get_db", return_value=db):
+                self._post(FIXTURE, auth)
+                status, _, raw = self._post(later, auth)
+                again, _, again_raw = self._post(later, auth)
+        self.assertEqual((status, again), (200, 200))
+        self.assertEqual(json.loads(raw.decode())["hiddenSteps"], 1)
+        self.assertEqual(json.loads(again_raw.decode())["hiddenSteps"], 1)
+        latest = db.docs[(ingest.LATEST_COLLECTION, ingest.LATEST_DOC_ID)]
+        carried = [p for p in latest["projects"] if p.get("hidden")]
+        self.assertEqual([p["id"] for p in carried], [drop["id"]])
+        self.assertEqual(carried[0]["step"], NYHEP_NEXT_STEP[drop["step"]])
+        self.assertEqual(carried[0]["lastSeenStep"], drop["step"])
+        self.assertEqual(carried[0]["lastSeenSnapshot"], FIXTURE["snapshot"])
+        last = latest["history"][-1]
+        self.assertEqual(last["total"], len(later["projects"]))
+
     def test_phone_email_and_contact_are_rejected(self):
         db = FakeDb()
         bodies = [

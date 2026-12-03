@@ -7,6 +7,8 @@ NYHEP_INGEST_SECRET, sent as Authorization: Bearer or X-Webhook-Secret.
 GET never writes. Re-posting one snapshot replaces that history row.
 After the latest and snapshot documents are written, open stage events in
 ``nyhep_empower_stage_events`` are moved forward for this check only.
+An enrollment in the stored latest but missing from this check is carried as a
+hidden row at the next Stage Guide step (``metrics.nyhep_hidden_steps``).
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ if str(API_DIR) not in sys.path:
     sys.path.insert(0, str(API_DIR))
 
 from metrics.empower_portal_metrics import build_portal_view, contains_forbidden_keys, strip_portal_fields
+from metrics.nyhep_hidden_steps import HIDDEN_FIELDS, carry_hidden_steps
 from metrics.nyhep_stage_events import sync_stage_events
 
 
@@ -53,7 +56,7 @@ _PROJECT_FIELDS = (
     "program",
     "projectType",
     "todoStep",
-)
+) + HIDDEN_FIELDS
 _CHANGE_FIELDS = ("id", "customer", "change")
 
 
@@ -129,9 +132,12 @@ def _clean_project(row: dict) -> dict:
         cleaned["id"] = _clean_text(cleaned.get("id"), 80)
     if "customer" in cleaned:
         cleaned["customer"] = _clean_text(cleaned.get("customer"), 200)
-    for field in ("program", "projectType", "todoStep"):
+    for field in ("program", "projectType", "todoStep", "lastSeenStep", "lastSeenSnapshot"):
         if field in cleaned:
             cleaned[field] = _clean_text(cleaned.get(field), 200)
+    for field in ("hidden", "hiddenNextUnknown"):
+        if field in cleaned:
+            cleaned[field] = cleaned.get(field) is True
     return cleaned
 
 
@@ -206,7 +212,9 @@ def validate_payload(payload: object) -> dict | None:
 
 
 def _computed_history_entry(cleaned: dict) -> dict:
-    view = build_portal_view(cleaned)
+    """Counts from the rows in the export only, not carried hidden rows."""
+    listed = [row for row in cleaned["projects"] if not (isinstance(row, dict) and row.get("hidden"))]
+    view = build_portal_view({**cleaned, "projects": listed})
     metrics = view["metrics"]
     return {
         "snapshot": cleaned["snapshot"],
@@ -271,6 +279,13 @@ def upsert_snapshot(db, cleaned: dict, *, now: datetime | None = None) -> dict:
     updated_at = moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     existing = _existing_latest(db)
     current = _computed_history_entry(cleaned)
+    projects, carried = carry_hidden_steps(
+        existing.get("projects") if existing else [],
+        cleaned["projects"],
+        previous_snapshot=str((existing or {}).get("snapshot") or ""),
+    )
+    # The sync (after_ingest) reads cleaned["projects"], so hidden rows move opps too.
+    cleaned["projects"] = projects
     history = merge_history(
         existing.get("history") if existing else [],
         cleaned["history"],
@@ -302,6 +317,7 @@ def upsert_snapshot(db, cleaned: dict, *, now: datetime | None = None) -> dict:
         "ok": True,
         "snapshot": cleaned["snapshot"],
         "historyCount": len(history),
+        "hiddenSteps": len(carried),
         "updatedAt": updated_at,
     }
 

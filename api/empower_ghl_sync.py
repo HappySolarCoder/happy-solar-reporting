@@ -9,7 +9,9 @@ is the string "true".
 Stage rule (Evan, Dec 2 2026): Portal Creation Needed is GHL-only. While the
 portal step still maps to it (Create an Enrollment), the opportunity stays
 where it is. Once the portal is past that point, the GHL stage must equal the
-mapped portal stage, so the opportunity is moved forward or back to match.
+mapped portal stage (GHL stages after Portal Creation carry the portal step
+names), so the opportunity is moved forward or back to match, including out
+of any GHL-only working stage that still exists.
 
 Auto-create stays off unless EMPOWER_AUTO_CREATE_OPPS is the string "true".
 Created opportunities are posted to GoHighLevel only. They are not inserted
@@ -116,9 +118,9 @@ PUT_BODY_KEYS = frozenset({"customFields", "pipelineStageId"})
 HELD_ENROLLMENT_IDS = frozenset({"1176564"})
 HELD_OPP_IDS = frozenset({"JKz9f2thfRtVeXtFGA4y"})
 
-# Both portal steps stay on Install Scheduled. The plan always shows this flag.
+# Comfort Home "Install Started" shares the Final Project Submission stage. The plan always shows this flag.
 COLLAPSED_STAGE_STEPS = ("Final Project Submission", "Install Started")
-COLLAPSED_STAGE_NAME = "Install Scheduled"
+COLLAPSED_STAGE_NAME = "Final Project Submission"
 
 
 def auto_create_enabled() -> bool:
@@ -329,8 +331,9 @@ def portal_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
 
     Nothing moves while the portal step maps to Portal Creation Needed or an
     earlier stage. Past that point the opportunity is moved to the mapped
-    stage, forward or back. Audit Cancelled is never a destination and is never
-    moved out of.
+    stage, forward or back, including out of GHL-only working stages (Evan,
+    Dec 2 2026 6:49 PM: exact match for every stage after Portal Creation).
+    Held enrollments/opps, Comfort Home, REA and other pipelines never move.
     """
     if not is_empower_opp(opp):
         return "", "other_pipeline"
@@ -340,8 +343,6 @@ def portal_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
     if held:
         return "", held
     current_id = _stage_id(opp)
-    if current_id == GHL_STAGE_ID_BY_NAME["Audit Cancelled"]:
-        return "", "audit_cancelled"
     step = _text(project.get("step"))
     mapped_pos = NYHEP_STAGE_POS.get(step)
     if mapped_pos is None:
@@ -354,8 +355,8 @@ def portal_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
     if mapped_pos == current_pos:
         return "", "in_sync"
     stage_id = mapped_stage_id(step)
-    if not stage_id or stage_id == GHL_STAGE_ID_BY_NAME["Audit Cancelled"]:
-        return "", "audit_cancelled"
+    if not stage_id:
+        return "", "unmapped_step"
     return stage_id, ""
 
 
@@ -371,7 +372,7 @@ def mapping_flags(projects: list[dict]) -> list[dict]:
         "mappedStage": COLLAPSED_STAGE_NAME,
         "mappedStageId": GHL_STAGE_ID_BY_NAME[COLLAPSED_STAGE_NAME],
         "note": (
-            "Final Project Submission and Install Started both map to Install Scheduled. "
+            "Final Project Submission and Install Started both map to Final Project Submission. "
             "Mapping kept."
         ),
     }

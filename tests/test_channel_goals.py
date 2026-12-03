@@ -113,6 +113,16 @@ class ChannelGoalsTests(unittest.TestCase):
         self.assertEqual(cg.split_lead_demos([row("a", "Inbound"), row("a", "3PL", opportunityId="later", frozenAppointmentOccurredAt="2026-12-05T09:00:00-05:00")], {}), {"Inbound": 1, "3PL": 0})
         self.assertEqual(cg.split_lead_demos([], {}), {"Inbound": 0, "3PL": 0})
 
+    def test_lead_demo_sources_follow_the_lead_source_rule(self):
+        def row(cid, source):
+            return {"opportunityId": "o" + cid, "contactId": cid, "disposition": "Sit", "lead_source": source,
+                    "pipelineStageName": "Demo-Negotiating", "frozenAppointmentOccurredAt": "2026-12-02T09:00:00-05:00"}
+
+        rows = [row("a", "Facebook Quick Form"), row("b", "FB Quick Form"), row("c", "Inbound"),
+                row("d", "Website Inbound"), row("e", "Direct"), row("f", "Booking Hub"), row("g", "3PL/Inbound"), row("h", "Doors")]
+        # None of d-h hold a Lead Locker lead, so only a-c are in a lead channel.
+        self.assertEqual(cg.split_lead_demos(rows, {}), {"Inbound": 3, "3PL": 0})
+
     def test_lead_contact_states(self):
         def raw(cid, bucket="Lead Locker", refunded=False):
             return SimpleNamespace(contact_id=cid, bucket=bucket, refunded=refunded)

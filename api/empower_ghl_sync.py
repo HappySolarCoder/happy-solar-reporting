@@ -61,6 +61,7 @@ from metrics.empower_ids import (
     GHL_STAGE_INDEX,
     GHL_STAGE_NAME,
     GHL_STAGES,
+    GHL_USER_AGENT,
     NYHEP_STAGE_POS,
     PROGRAM_OPTIONS,
     STATUS_OPTIONS,
@@ -638,6 +639,7 @@ def ghl_http(method: str, path: str, body: dict | None, api_key: str) -> dict:
             "Version": GHL_API_VERSION,
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "User-Agent": GHL_USER_AGENT,
         },
         method=method,
     )

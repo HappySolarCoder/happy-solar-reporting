@@ -1448,3 +1448,45 @@ class DigestTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GhlUserAgentTests(unittest.TestCase):
+    def test_put_and_contact_search_send_a_user_agent(self):
+        import urllib.request
+        from unittest import mock
+
+        import empower_ghl_sync as sync
+        from metrics import empower_linker
+        from metrics.empower_ids import GHL_USER_AGENT
+
+        seen = []
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def fake_urlopen(request, timeout=0):
+            seen.append(request.get_header("User-agent"))
+            return _Resp()
+
+        with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
+            sync.ghl_http("PUT", "/opportunities/x", {"customFields": []}, "key")
+            empower_linker._ghl_readonly_get(
+                "/contacts/", {"query": "a"}, opener=lambda req: (seen.append(req.get_header("User-agent")) or {}), location_id="loc"
+            )
+        self.assertEqual(seen, [GHL_USER_AGENT, GHL_USER_AGENT])
+
+    def test_contact_search_failure_does_not_stop_matching(self):
+        from metrics import empower_linker
+
+        def boom(request):
+            raise RuntimeError("blocked")
+
+        body = empower_linker.match_job({"id": "E-X", "customer": "Pat Q", "status": "Open"}, None, [], {}, None, opener=boom)
+        self.assertEqual(body.get("enrollment_id"), "E-X")

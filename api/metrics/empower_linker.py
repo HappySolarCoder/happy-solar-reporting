@@ -492,7 +492,11 @@ def match_job(
             if any(names_suggest(customer, candidate) for candidate in _names(opp, contact)):
                 return _suggested(body, opp, "name", "name")
 
-    found = find_contact_without_empower_opp(match, customer, opener=opener, location_id=location_id)
+    try:
+        found = find_contact_without_empower_opp(match, customer, opener=opener, location_id=location_id)
+    except Exception:
+        # Contact search only adds suggestions. A failed GET must not stop the sync.
+        found = None
     if found is not None:
         return _classify_contact_search(body, found)
     return body
@@ -503,7 +507,7 @@ def _ghl_readonly_get(path: str, params: dict, *, opener, location_id: str) -> d
     from urllib.parse import urlencode
     import urllib.request
 
-    from metrics.empower_ids import GHL_API_VERSION, GHL_LOCATION_ID_DEFAULT
+    from metrics.empower_ids import GHL_API_VERSION, GHL_LOCATION_ID_DEFAULT, GHL_USER_AGENT
 
     if opener is None:
         return {}
@@ -516,7 +520,7 @@ def _ghl_readonly_get(path: str, params: dict, *, opener, location_id: str) -> d
     url = "https://services.leadconnectorhq.com" + path
     if query:
         url = url + "?" + urlencode(query)
-    headers = {"Version": GHL_API_VERSION, "Accept": "application/json"}
+    headers = {"Version": GHL_API_VERSION, "Accept": "application/json", "User-Agent": GHL_USER_AGENT}
     import os
 
     api_key = (os.environ.get("GHL_API_KEY") or "").strip()

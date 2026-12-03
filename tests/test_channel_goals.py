@@ -65,8 +65,84 @@ class ChannelGoalsTests(unittest.TestCase):
         sources["7"] = "FB Quick Form"
         raws.append(raw("7", bucket=None))
         self.assertEqual(cg.split_leads(raws, sources, s, e), {"Inbound": 3, "3PL": 1})
+        # A refunded lead is in neither channel, even when its Lead Gen Source is Inbound.
+        raws.append(raw("8", bucket=None, refunded=True))
+        raws.append(raw("9", bucket="Lead Locker", refunded=True))
+        sources["8"] = "Inbound"
+        sources["9"] = "Facebook Quick Form"
+        self.assertEqual(cg.split_leads(raws, sources, s, e), {"Inbound": 3, "3PL": 1})
+        # Inbound by source is never also counted as 3PL, whatever the title says.
+        sources["10"] = "Inbound"
+        raws.append(raw("10", bucket="Lead Locker"))
+        self.assertEqual(cg.split_leads(raws, sources, s, e), {"Inbound": 4, "3PL": 1})
         self.assertIsNone(cg.self_gen_reason("FB Quick Form", "", "Anyone"))
         self.assertEqual(cg.self_gen_reason("Facebook Quick Form", "Frazier", "Allen Frazier"), "override")
+
+    def test_lead_demos_use_the_same_leads_as_the_lead_split(self):
+        def row(cid, source, **extra):
+            base = {"opportunityId": "o" + cid, "contactId": cid, "disposition": "Sit", "lead_source": source,
+                    "pipelineStageName": "Demo-Negotiating", "frozenAppointmentOccurredAt": "2026-12-02T09:00:00-05:00"}
+            base.update(extra)
+            return base
+
+        contacts = {
+            "ll": {"live": True, "bucket": True, "refunded": False},
+            "ll-none": {"live": True, "bucket": True, "refunded": False},
+            "refunded": {"live": False, "bucket": False, "refunded": True},
+            "refunded-inbound": {"live": False, "bucket": False, "refunded": True},
+            "mixed": {"live": True, "bucket": True, "refunded": True},
+            "form": {"live": True, "bucket": False, "refunded": False},
+            "form-ll-title": {"live": True, "bucket": True, "refunded": False},
+            "untitled-other": {"live": True, "bucket": False, "refunded": False},
+            "ol": {"live": True, "bucket": True, "refunded": False},
+            "nosit": {"live": True, "bucket": True, "refunded": False},
+            "sw": {"live": True, "bucket": True, "refunded": False},
+        }
+        rows = [
+            row("ll", "3PL"),
+            row("ll-none", "none"),  # Lead Locker lead whose Lead Gen Source was never filled
+            row("refunded", "3PL"),
+            row("refunded-inbound", "Inbound"),
+            row("mixed", "3PL"),
+            row("form", "Inbound"),
+            row("form-ll-title", "Inbound"),  # Inbound by source wins over a Lead Locker title
+            row("untitled-other", "Doors"),  # in the pipeline but not a Lead Locker / Solar Reviews title and not Inbound
+            row("form2", "Inbound"),  # no Inbound/Lead Locker lead at all: not in the lead count, so not a demo here
+            row("nopipe", "3PL"),  # labelled 3PL but holds no lead: same
+            row("doors", "Doors"),
+            row("ll", "3PL", opportunityId="again", frozenAppointmentOccurredAt="2026-12-03T09:00:00-05:00"),
+            row("ol", "3PL", pipelineStageName="One Legger"),
+            row("nosit", "3PL", disposition="No Sit"),
+            row("sw", "3PL", sweeperRehashLastName="Diamond"),
+        ]
+        self.assertEqual(cg.split_lead_demos(rows, contacts), {"Inbound": 2, "3PL": 3})
+        # One demo per contact: the earliest Sit wins and the contact is counted once.
+        live = {"a": {"live": True, "bucket": True, "refunded": False}}
+        later = row("a", "3PL", opportunityId="later", frozenAppointmentOccurredAt="2026-12-05T09:00:00-05:00")
+        self.assertEqual(cg.split_lead_demos([later, row("a", "Inbound")], live), {"Inbound": 1, "3PL": 0})
+        self.assertEqual(cg.split_lead_demos([], {}), {"Inbound": 0, "3PL": 0})
+
+    def test_lead_demo_sources_follow_the_lead_source_rule(self):
+        def row(cid, source):
+            return {"opportunityId": "o" + cid, "contactId": cid, "disposition": "Sit", "lead_source": source,
+                    "pipelineStageName": "Demo-Negotiating", "frozenAppointmentOccurredAt": "2026-12-02T09:00:00-05:00"}
+
+        rows = [row("a", "Facebook Quick Form"), row("b", "FB Quick Form"), row("c", "Inbound"),
+                row("d", "Website Inbound"), row("e", "Direct"), row("f", "Booking Hub"), row("g", "3PL/Inbound"), row("h", "Doors")]
+        # Every contact holds an Inbound/Lead Locker lead with no Lead Locker title, so only the Inbound sources count.
+        contacts = {cid: {"live": True, "bucket": False, "refunded": False} for cid in "abcdefgh"}
+        self.assertEqual(cg.split_lead_demos(rows, contacts), {"Inbound": 3, "3PL": 0})
+
+    def test_lead_contact_states(self):
+        def raw(cid, bucket="Lead Locker", refunded=False):
+            return SimpleNamespace(contact_id=cid, bucket=bucket, refunded=refunded)
+
+        states = cg.lead_contact_states([raw("a"), raw("b", refunded=True), raw("c"), raw("c", refunded=True), raw("d", bucket=None), raw("")])
+        self.assertEqual(states["a"], {"live": True, "bucket": True, "refunded": False})
+        self.assertEqual(states["b"], {"live": False, "bucket": False, "refunded": True})
+        self.assertEqual(states["c"], {"live": True, "bucket": True, "refunded": True})
+        self.assertEqual(states["d"], {"live": True, "bucket": False, "refunded": False})
+        self.assertNotIn("", states)
 
     def test_overview_has_channel_goals_section(self):
         import company_overview
@@ -189,6 +265,7 @@ class ChannelGoalsRangeTests(unittest.TestCase):
             mock.patch("opportunities_created.compute", return_value={"sample_rows": []}) as compute,
             mock.patch("demo_rate.build_payload", return_value={"rows": []}) as demo,
             mock.patch("sales.compute_sales", return_value={}) as sales_fn,
+            mock.patch("inbound_cac.load_inbound_opps", return_value=[]),
             mock.patch.object(cg, "compute_leads", return_value={"Inbound": 0, "3PL": 0}) as leads,
         ):
             out = cg.compute_channel_goals(object(), year=2026, month=10, start=start, end=end)
@@ -211,6 +288,7 @@ class ChannelGoalsRangeTests(unittest.TestCase):
         self.assertEqual(out["window_start_local"], window[2])
         self.assertEqual(out["window_end_local"], window[3])
         self.assertEqual(out["goals"], cg.CHANNEL_GOALS)
+        self.assertEqual(out["lead_demos"], {"Inbound": 0, "3PL": 0})
 
     def test_month_path_is_unchanged_without_dates(self):
         from opportunities_created import month_window
@@ -220,6 +298,7 @@ class ChannelGoalsRangeTests(unittest.TestCase):
             mock.patch("opportunities_created.compute", return_value={"sample_rows": []}) as compute,
             mock.patch("demo_rate.build_payload", return_value={"rows": []}) as demo,
             mock.patch("sales.compute_sales", return_value={}) as sales_fn,
+            mock.patch("inbound_cac.load_inbound_opps", return_value=[]),
             mock.patch.object(cg, "compute_leads", return_value={"Inbound": 0, "3PL": 0}) as leads,
         ):
             out = cg.compute_channel_goals(object(), year=2026, month=10)

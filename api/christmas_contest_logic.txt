@@ -350,6 +350,17 @@ var ChristmasContest = (function () {
     return { role: "closers", people: sortClosers(rows), today: today };
   }
 
+  // Actual sales and Self Gen counts under the name, not the doubled progress total.
+  // Uses the 1/1 goal, which includes every contest sale from 12/2.
+  function closerBreakdown(person) {
+    if (!person || !person.goals || !person.goals[1]) return "";
+    var g = person.goals[1];
+    if (g.plain == null) return "";
+    var line = g.plain + " total " + countUnit(g.plain, "sale", "sales");
+    if (g.selfGenKnown) line += ", " + g.selfGen + " self gen";
+    return line;
+  }
+
   return {
     TIMEZONE: TIMEZONE,
     DOOR_GOAL: DOOR_GOAL,
@@ -368,7 +379,8 @@ var ChristmasContest = (function () {
     measure: measure,
     weekState: weekState,
     buildFmas: buildFmas,
-    buildClosers: buildClosers
+    buildClosers: buildClosers,
+    closerBreakdown: closerBreakdown
   };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = ChristmasContest;

@@ -579,8 +579,11 @@ __BLOOM_FRAME__
         var cash = person.earnedCash > 0
           ? '<span class="cc-cash">' + esc(money(person.earnedCash)) + " earned</span>"
           : '<span class="cc-cash is-zero">$0 so far</span>';
+        var breakdown = CC.closerBreakdown(person);
+        var detail = breakdown ? '<p class="cc-detail">' + esc(breakdown) + "</p>" : "";
         return '<article class="cc-card' + (person.earnedCash > 0 ? " is-earner" : "") + '">' +
           '<div class="cc-card-top"><h3>' + esc(person.name) + "</h3>" + cash + "</div>" +
+          detail +
           '<div class="cc-goals">' + person.goals.map(goalBlock).join("") + "</div></article>";
       }
 

@@ -265,8 +265,6 @@ __NAV_CSS__
     .cc-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
     .cc-brand { display: flex; align-items: center; gap: 10px; color: var(--gold); font-weight: 800; font-size: 22px; letter-spacing: -0.02em; }
     .cc-smile { width: 34px; height: 34px; }
-    .cc-phx { margin: 4px 0 0; color: #d9e8df; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; text-align: right; }
-    .cc-phx b { display: block; margin-top: 2px; color: #ffffff; font-size: 18px; letter-spacing: 0.02em; text-transform: none; font-variant-numeric: tabular-nums; }
     .cc-hero-copy { text-align: center; margin-top: 14px; }
     body.oc-root .cc-kicker { margin: 0; color: var(--gold); font-size: 15px; font-weight: 800; letter-spacing: 0.22em; text-transform: uppercase; }
     body.oc-root h1.cc-title { margin: 10px 0 0; font-family: Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, serif; font-size: 76px; font-weight: 700; font-style: italic; line-height: 0.98; letter-spacing: -0.02em; color: #ffffff; text-shadow: 0 3px 0 rgba(7, 37, 26, 0.55); }
@@ -366,8 +364,6 @@ __NAV_CSS__
       .cc-hero { padding: 48px 14px 26px; }
       body.oc-root h1.cc-title { font-size: 42px; }
       .cc-sub { font-size: 17px; }
-      .cc-hero-top { flex-direction: column; align-items: center; gap: 10px; }
-      .cc-phx { text-align: center; }
       .cc-prize-big { font-size: 32px; }
       .cc-section { padding: 22px 14px 0; }
       .cc-status, .cc-note { margin: 16px 14px 0; }
@@ -385,7 +381,6 @@ __NAV_CSS__
       __TREE_RIGHT__
       <div class="cc-hero-top">
         <div class="cc-brand">__SMILE__<span>Happy Solar</span></div>
-        <p class="cc-phx">Phoenix time<b id="ccClock">--</b></p>
       </div>
       <div class="cc-hero-copy">
         <p class="cc-kicker">Dec 2 – Jan 1</p>
@@ -622,9 +617,6 @@ __BLOOM_FRAME__
 
       function tick() {
         var now = Date.now();
-        var clock = document.getElementById("ccClock");
-        var text = phxClock();
-        if (clock) clock.textContent = text || "--";
         Array.prototype.forEach.call(document.querySelectorAll("[data-cc-range]"), function (node) {
           var r = RANGES[node.getAttribute("data-cc-range")];
           if (!r) return;

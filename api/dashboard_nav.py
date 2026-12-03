@@ -1018,6 +1018,7 @@ NAV_GROUPS = (
             ("settings", "Admin Settings", "/api/settings"),
             ("empower_portal", "EmPower+ Portal", "/api/empower_portal"),
             ("winter_contest", "Winter Contest", "/api/winter_contest"),
+            ("christmas_contest", "Christmas Competition", "/api/christmas_contest"),
         ),
     ),
 )
@@ -1089,6 +1090,7 @@ EMBED_MENUS = (
             "settings",
             "empower_portal",
             "winter_contest",
+            "christmas_contest",
         ),
     ),
 )

@@ -53,6 +53,7 @@ OTHER_KEYS = (
     "settings",
     "empower_portal",
     "winter_contest",
+    "christmas_contest",
 )
 UNCHANGED_GROUPS = {
     "COMPANY": (

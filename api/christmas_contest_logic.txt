@@ -1,0 +1,374 @@
+/*
+ * Christmas Competition rules (December 2026 Kick Off, slides 12 and 13).
+ * Pure functions only: no DOM, no fetch. tests/christmas_contest_rules.mjs runs them in Node.
+ *
+ * FMAs (door-to-door setters), three weeks. Each week pays when the FMA hits
+ * the demo goal AND the door goal (the slide reads "5 demos, 500 doors").
+ *   Week 1  12/2-12/9    5 demos, 500 doors  $700
+ *   Week 2  12/10-12/16  4 demos, 500 doors  $500
+ *   Week 3  12/17-12/23  4 demos, 500 doors  $500
+ * Solar Consultants: 9 sales by 12/23 earns $2,000. 12 sales by 1/1 earns an
+ * extra $1,000. Self Gen is worth 2 (a Self Gen sale counts twice).
+ *
+ * Calendar days and countdowns are America/Phoenix (UTC-7, no daylight time).
+ * Counts come from the locked metric feeds, which cut their days in
+ * America/New_York. Nothing here moves a count.
+ */
+var ChristmasContest = (function () {
+  var TIMEZONE = "America/Phoenix";
+  var PHX_OFFSET = "-07:00";
+  var DOOR_GOAL = 500;
+  var FMA_WEEKS = [
+    { id: "w1", label: "Week 1", start: "2026-12-02", end: "2026-12-09", demos: 5, doors: DOOR_GOAL, cash: 700 },
+    { id: "w2", label: "Week 2", start: "2026-12-10", end: "2026-12-16", demos: 4, doors: DOOR_GOAL, cash: 500 },
+    { id: "w3", label: "Week 3", start: "2026-12-17", end: "2026-12-23", demos: 4, doors: DOOR_GOAL, cash: 500 }
+  ];
+  var SC_GOALS = [
+    { id: "g1", label: "9 sales by 12/23", start: "2026-12-02", end: "2026-12-23", sales: 9, cash: 2000 },
+    { id: "g2", label: "12 sales by 1/1", start: "2026-12-02", end: "2027-01-01", sales: 12, cash: 1000 }
+  ];
+  var SELF_GEN_WEIGHT = 2;
+
+  function isYmd(value) {
+    return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  }
+
+  function daysBetween(start, end) {
+    var a = Date.UTC(+start.slice(0, 4), +start.slice(5, 7) - 1, +start.slice(8, 10));
+    var b = Date.UTC(+end.slice(0, 4), +end.slice(5, 7) - 1, +end.slice(8, 10));
+    return Math.round((b - a) / 86400000);
+  }
+
+  function lengthDays(range) {
+    return daysBetween(range.start, range.end) + 1;
+  }
+
+  // "upcoming" before the first day, "live" through the last day, "final" after.
+  function rangeStatus(range, today) {
+    if (!isYmd(today)) return "unknown";
+    if (today < range.start) return "upcoming";
+    if (today > range.end) return "final";
+    return "live";
+  }
+
+  function elapsedDays(range, today) {
+    if (!isYmd(today) || today < range.start) return 0;
+    var last = today > range.end ? range.end : today;
+    return daysBetween(range.start, last) + 1;
+  }
+
+  function startMs(range) {
+    return Date.parse(range.start + "T00:00:00.000" + PHX_OFFSET);
+  }
+
+  function endMs(range) {
+    return Date.parse(range.end + "T23:59:59.999" + PHX_OFFSET);
+  }
+
+  // Time left to the first minute of the range (upcoming) or to its last
+  // second (live). A finished range has no clock.
+  function countdown(range, nowMs) {
+    var begin = startMs(range);
+    var finish = endMs(range);
+    if (!isFinite(nowMs) || !isFinite(begin) || !isFinite(finish)) return { kind: "unknown", ms: 0 };
+    if (nowMs < begin) return { kind: "starts", ms: begin - nowMs };
+    if (nowMs <= finish) return { kind: "ends", ms: finish - nowMs };
+    return { kind: "final", ms: 0 };
+  }
+
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function formatClock(ms) {
+    var total = Math.max(0, Math.floor(ms / 1000));
+    var days = Math.floor(total / 86400);
+    var hours = Math.floor((total % 86400) / 3600);
+    var mins = Math.floor((total % 3600) / 60);
+    var secs = total % 60;
+    if (days > 0) return days + "d " + pad2(hours) + "h " + pad2(mins) + "m " + pad2(secs) + "s";
+    return pad2(hours) + "h " + pad2(mins) + "m " + pad2(secs) + "s";
+  }
+
+  function normKey(value) {
+    return String(value == null ? "" : value)
+      .trim()
+      .toLowerCase()
+      .replace(/['’]/g, "")
+      .replace(/[^a-z0-9]+/g, "");
+  }
+
+  function cleanLabel(value) {
+    return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+  }
+
+  function blankBucket(value) {
+    var key = normKey(value);
+    return !key || key === "none" || key === "unassigned" || key === "unknown" || key === "null" || key === "na";
+  }
+
+  function positiveCount(value) {
+    var n = Number(value);
+    return isFinite(n) && n > 0 ? n : 0;
+  }
+
+  function countUnit(total, singular, plural) {
+    return total === 1 ? singular : plural;
+  }
+
+  // One goal inside one range. total may be null when its feed did not load.
+  // state: unknown | met | missed | upcoming | on-pace | behind
+  function measure(total, goal, range, today) {
+    var status = rangeStatus(range, today);
+    var known = total != null && isFinite(Number(total));
+    var n = known ? Number(total) : 0;
+    var elapsed = elapsedDays(range, today);
+    var length = lengthDays(range);
+    var projected = known && elapsed > 0 ? (n * length) / elapsed : null;
+    var state = "unknown";
+    if (known) {
+      if (n >= goal) state = "met";
+      else if (status === "final") state = "missed";
+      else if (status === "upcoming") state = "upcoming";
+      else state = projected != null && projected + 1e-9 >= goal ? "on-pace" : "behind";
+    } else if (status === "upcoming") {
+      state = "upcoming";
+    }
+    return {
+      total: known ? n : null,
+      goal: goal,
+      remaining: known ? Math.max(0, goal - n) : null,
+      progress: known && goal > 0 ? Math.min(1, n / goal) : 0,
+      ofLabel: known ? String(n) + " of " + String(goal) : "n/a of " + String(goal),
+      projected: projected,
+      elapsed: elapsed,
+      length: length,
+      status: status,
+      met: known && n >= goal,
+      state: state
+    };
+  }
+
+  // One FMA week: both goals must be met to earn the cash.
+  // state: earned | missed | upcoming | on-pace | behind | unknown
+  function weekState(week, demos, doors, today) {
+    var status = rangeStatus(week, today);
+    if (demos.met && doors.met) return "earned";
+    if (demos.state === "unknown" || doors.state === "unknown") return status === "upcoming" ? "upcoming" : "unknown";
+    if (status === "final") return "missed";
+    if (status === "upcoming") return "upcoming";
+    var demoOk = demos.met || demos.state === "on-pace";
+    var doorOk = doors.met || doors.state === "on-pace";
+    return demoOk && doorOk ? "on-pace" : "behind";
+  }
+
+  function sumKnocks(daily, week) {
+    var total = 0;
+    var days = daily || {};
+    Object.keys(days).forEach(function (day) {
+      if (day < week.start || day > week.end) return;
+      var row = days[day];
+      total += positiveCount(row && row.knocks);
+    });
+    return total;
+  }
+
+  function rosterRows(roster) {
+    var groups = {};
+    var order = [];
+    (roster || []).forEach(function (row) {
+      if (!row) return;
+      var name = cleanLabel(row.name || row.display_name);
+      if (!name) return;
+      var last = normKey(row.setterLastName || row.ghl_setter_last_name);
+      var key = last && !blankBucket(last) ? "ln:" + last : "pk:" + normKey(row.personKey || row.person_key || name);
+      if (!groups[key]) {
+        groups[key] = { key: key, lastName: last && !blankBucket(last) ? cleanLabel(row.setterLastName || row.ghl_setter_last_name) : "", names: [], dailies: [] };
+        order.push(key);
+      }
+      if (groups[key].names.indexOf(name) === -1) groups[key].names.push(name);
+      groups[key].dailies.push(row.daily || {});
+    });
+    order.forEach(function (key) {
+      groups[key].names.sort(function (a, b) {
+        var l = a.toLowerCase();
+        var r = b.toLowerCase();
+        return l < r ? -1 : l > r ? 1 : 0;
+      });
+    });
+    return order.map(function (key) { return groups[key]; });
+  }
+
+  function demoCount(map, lastName) {
+    if (!map || !lastName) return 0;
+    var want = normKey(lastName);
+    var total = 0;
+    Object.keys(map).forEach(function (key) {
+      if (normKey(key) === want) total += positiveCount(map[key]);
+    });
+    return total;
+  }
+
+  function sortFmas(rows) {
+    return rows.slice().sort(function (a, b) {
+      if (b.earnedCash !== a.earnedCash) return b.earnedCash - a.earnedCash;
+      if (b.totalDemos !== a.totalDemos) return b.totalDemos - a.totalDemos;
+      if (b.totalDoors !== a.totalDoors) return b.totalDoors - a.totalDoors;
+      var l = a.name.toLowerCase();
+      var r = b.name.toLowerCase();
+      return l < r ? -1 : l > r ? 1 : 0;
+    });
+  }
+
+  // input.demosByWeek: { w1: {setter last name: demos} | null, ... }
+  // input.roster: [{ name, setterLastName, personKey, daily: { "YYYY-MM-DD": { knocks } } }]
+  // Demos are FMAs only. The roster is the allowlist, so without it the board stays empty.
+  function buildFmas(input) {
+    input = input || {};
+    var today = input.today;
+    var rows = [];
+    var demosByWeek = input.demosByWeek || {};
+    var rosterUnavailable = Boolean(input.rosterUnavailable);
+    if (!rosterUnavailable) {
+      rosterRows(input.roster).forEach(function (group) {
+        var weeks = FMA_WEEKS.map(function (week) {
+          var map = demosByWeek[week.id];
+          var demoTotal = map == null ? null : demoCount(map, group.lastName);
+          var doorTotal = 0;
+          group.dailies.forEach(function (daily) { doorTotal += sumKnocks(daily, week); });
+          var demos = measure(demoTotal, week.demos, week, today);
+          var doors = measure(doorTotal, week.doors, week, today);
+          return {
+            id: week.id,
+            label: week.label,
+            cash: week.cash,
+            status: rangeStatus(week, today),
+            demos: demos,
+            doors: doors,
+            state: weekState(week, demos, doors, today)
+          };
+        });
+        var totalDemos = 0;
+        var totalDoors = 0;
+        var earnedCash = 0;
+        var earnedWeeks = 0;
+        weeks.forEach(function (w) {
+          totalDemos += w.demos.total || 0;
+          totalDoors += w.doors.total || 0;
+          if (w.state === "earned") { earnedCash += w.cash; earnedWeeks += 1; }
+        });
+        if (!totalDemos && !totalDoors) return;
+        rows.push({
+          name: group.names.length === 1 ? group.names[0] : (group.lastName || group.names[0]),
+          lastName: group.lastName,
+          sharedNames: group.names.length > 1 ? group.names.slice() : [],
+          weeks: weeks,
+          totalDemos: totalDemos,
+          totalDoors: totalDoors,
+          earnedCash: earnedCash,
+          earnedWeeks: earnedWeeks
+        });
+      });
+    }
+    var weekSummaries = FMA_WEEKS.map(function (week) {
+      var earners = 0;
+      var demosHit = 0;
+      rows.forEach(function (row) {
+        var w = row.weeks.filter(function (x) { return x.id === week.id; })[0];
+        if (w && w.state === "earned") earners += 1;
+        if (w && w.demos.met) demosHit += 1;
+      });
+      return { id: week.id, earners: earners, demosHit: demosHit, status: rangeStatus(week, today) };
+    });
+    return {
+      role: "fmas",
+      people: sortFmas(rows),
+      weeks: weekSummaries,
+      today: today,
+      rosterUnavailable: rosterUnavailable,
+      fmaOnly: true
+    };
+  }
+
+  function sortClosers(rows) {
+    return rows.slice().sort(function (a, b) {
+      if (b.earnedCash !== a.earnedCash) return b.earnedCash - a.earnedCash;
+      var at = a.goals[1].total;
+      var bt = b.goals[1].total;
+      if (bt !== at) return bt - at;
+      var l = a.name.toLowerCase();
+      var r = b.name.toLowerCase();
+      return l < r ? -1 : l > r ? 1 : 0;
+    });
+  }
+
+  // input.sales: { g1: {owner: sales}|null, g2: ... } from the opp owner.
+  // input.selfGen: same shape, Self Gen sales only. Each counts one extra.
+  function buildClosers(input) {
+    input = input || {};
+    var today = input.today;
+    var sales = input.sales || {};
+    var selfGen = input.selfGen || {};
+    var owners = {};
+    var order = [];
+    SC_GOALS.forEach(function (goal) {
+      var map = sales[goal.id];
+      if (!map) return;
+      Object.keys(map).forEach(function (owner) {
+        if (blankBucket(owner)) return;
+        var key = normKey(owner);
+        if (!owners[key]) { owners[key] = cleanLabel(owner); order.push(key); }
+      });
+    });
+    var rows = [];
+    order.forEach(function (key) {
+      var goals = SC_GOALS.map(function (goal) {
+        var plainMap = sales[goal.id];
+        var gen = selfGen[goal.id];
+        var plain = null;
+        if (plainMap) {
+          plain = 0;
+          Object.keys(plainMap).forEach(function (o) { if (normKey(o) === key) plain += positiveCount(plainMap[o]); });
+        }
+        var self = 0;
+        if (gen) Object.keys(gen).forEach(function (o) { if (normKey(o) === key) self += positiveCount(gen[o]); });
+        var total = plain == null ? null : plain + (SELF_GEN_WEIGHT - 1) * self;
+        var m = measure(total, goal.sales, goal, today);
+        m.id = goal.id;
+        m.label = goal.label;
+        m.cash = goal.cash;
+        m.plain = plain;
+        m.selfGen = self;
+        m.selfGenKnown = Boolean(gen);
+        return m;
+      });
+      var earnedCash = 0;
+      goals.forEach(function (g) { if (g.met) earnedCash += g.cash; });
+      if (!goals[0].total && !goals[1].total) return;
+      rows.push({ name: owners[key], goals: goals, earnedCash: earnedCash });
+    });
+    return { role: "closers", people: sortClosers(rows), today: today };
+  }
+
+  return {
+    TIMEZONE: TIMEZONE,
+    DOOR_GOAL: DOOR_GOAL,
+    SELF_GEN_WEIGHT: SELF_GEN_WEIGHT,
+    FMA_WEEKS: FMA_WEEKS,
+    SC_GOALS: SC_GOALS,
+    isYmd: isYmd,
+    rangeStatus: rangeStatus,
+    elapsedDays: elapsedDays,
+    lengthDays: lengthDays,
+    startMs: startMs,
+    endMs: endMs,
+    countdown: countdown,
+    formatClock: formatClock,
+    countUnit: countUnit,
+    measure: measure,
+    weekState: weekState,
+    buildFmas: buildFmas,
+    buildClosers: buildClosers
+  };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = ChristmasContest;

@@ -364,6 +364,7 @@ __NAV_CSS__
       .cc-hero { padding: 48px 14px 26px; }
       body.oc-root h1.cc-title { font-size: 42px; }
       .cc-sub { font-size: 17px; }
+      .cc-hero-top { flex-direction: column; align-items: center; }
       .cc-prize-big { font-size: 32px; }
       .cc-section { padding: 22px 14px 0; }
       .cc-status, .cc-note { margin: 16px 14px 0; }

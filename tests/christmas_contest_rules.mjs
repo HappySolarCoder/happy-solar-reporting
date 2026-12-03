@@ -183,6 +183,9 @@ assert.equal(rudy.earnedCash, 2000);
 const jolie = closers.people[2];
 assert.equal(jolie.goals[0].total, 3);
 assert.equal(jolie.goals[0].state, "on-pace"); // 3 in 4 days over 22 days projects to 16
+assert.equal(CC.closerBreakdown(nick), "12 total sales, 0 self gen");
+assert.equal(CC.closerBreakdown(rudy), "6 total sales, 3 self gen");
+assert.equal(CC.closerBreakdown(jolie), "2 total sales, 1 self gen");
 const slow = CC.buildClosers({ today: "2026-12-20", sales: { g1: { A: 3 }, g2: { A: 3 } }, selfGen: { g1: {}, g2: {} } });
 assert.equal(slow.people[0].goals[0].state, "behind"); // 3 in 19 days over 22 days projects to about 3.5
 assert.equal(closers.people.some((p) => /unassigned/i.test(p.name)), false);
@@ -191,6 +194,9 @@ assert.equal(closers.people.some((p) => /unassigned/i.test(p.name)), false);
 const noGen = CC.buildClosers({ today: "2026-12-05", sales: { g1: { A: 2 }, g2: { A: 2 } }, selfGen: { g1: null, g2: null } });
 assert.equal(noGen.people[0].goals[0].total, 2);
 assert.equal(noGen.people[0].goals[0].selfGenKnown, false);
+assert.equal(CC.closerBreakdown(noGen.people[0]), "2 total sales");
+assert.equal(CC.closerBreakdown(slow.people[0]), "3 total sales, 0 self gen");
+assert.equal(CC.closerBreakdown({}), "");
 // Sales feed missing: unknown, not zero.
 const noSales = CC.buildClosers({ today: "2026-12-05", sales: { g1: null, g2: null }, selfGen: {} });
 assert.equal(noSales.people.length, 0);

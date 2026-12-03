@@ -8,6 +8,9 @@ from __future__ import annotations
 EMPOWER_PIPELINE_ID = "5hPKCGzAskcC6LEZuc1H"
 GHL_LOCATION_ID_DEFAULT = "MMKRDviKggXzlcHQTnvZ"
 GHL_API_VERSION = "2021-07-28"
+# Cloudflare in front of services.leadconnectorhq.com answers 403 (error 1010)
+# to the default Python-urllib User-Agent. Every GHL call sends this instead.
+GHL_USER_AGENT = "happy-solar-reporting/1.0"
 
 # Funnel metrics read these. EmPower+ tracking must not write them.
 # Pipeline exclusion itself lives in a separate change to pipeline_scope.py.

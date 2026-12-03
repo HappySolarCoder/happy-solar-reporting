@@ -7,7 +7,7 @@ Contest. Source: December 2026 Kick Off, slides 12 and 13.
 
 FMAs (door-to-door setters), three weeks. Each week pays when the FMA hits both
 the demo goal and the door goal ("5 demos, 500 doors"):
-  Week 1 12/2-12/9 5 demos, $700. Week 2 12/10-12/16 4 demos, $500.
+  Week 1 12/2-12/9 5 demos, $500. Week 2 12/10-12/16 5 demos, $500.
   Week 3 12/17-12/23 4 demos, $500.
 Solar Consultants: 9 sales by 12/23 earns $2,000. 12 sales by 1/1 earns an
 extra $1,000. Self Gen is worth 2.
@@ -69,8 +69,8 @@ DOOR_GOAL = 500
 SELF_GEN_WEIGHT = 2
 
 FMA_WEEKS = (
-    {"id": "w1", "label": "Week 1", "start": "2026-12-02", "end": "2026-12-09", "demos": 5, "doors": DOOR_GOAL, "cash": 700},
-    {"id": "w2", "label": "Week 2", "start": "2026-12-10", "end": "2026-12-16", "demos": 4, "doors": DOOR_GOAL, "cash": 500},
+    {"id": "w1", "label": "Week 1", "start": "2026-12-02", "end": "2026-12-09", "demos": 5, "doors": DOOR_GOAL, "cash": 500},
+    {"id": "w2", "label": "Week 2", "start": "2026-12-10", "end": "2026-12-16", "demos": 5, "doors": DOOR_GOAL, "cash": 500},
     {"id": "w3", "label": "Week 3", "start": "2026-12-17", "end": "2026-12-23", "demos": 4, "doors": DOOR_GOAL, "cash": 500},
 )
 SC_GOALS = (
@@ -391,8 +391,8 @@ __NAV_CSS__
       <div class="cc-prize-row">
         <article class="cc-prize cc-prize-fma">
           <p class="cc-prize-kicker">FMAs · 3 Weeks of Christmas</p>
-          <p class="cc-prize-big">$700 · $500 · $500</p>
-          <p class="cc-prize-line">5 demos, 500 doors in week 1. 4 demos, 500 doors in weeks 2 and 3.</p>
+          <p class="cc-prize-big">$500 · $500 · $500</p>
+          <p class="cc-prize-line">5 demos, 500 doors in weeks 1 and 2. 4 demos, 500 doors in week 3.</p>
         </article>
         <article class="cc-prize cc-prize-sc">
           <p class="cc-prize-kicker">Solar Consultants · Self Gen worth 2</p>

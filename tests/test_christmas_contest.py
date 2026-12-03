@@ -208,8 +208,8 @@ class PageTests(unittest.TestCase):
         # Deck slides 12 and 13.
         self.assertIn("Christmas Competition", text)
         self.assertIn("FMAs: 3 Weeks of Christmas", text)
-        self.assertIn("$700 · $500 · $500", text)
-        self.assertIn("5 demos, 500 doors in week 1. 4 demos, 500 doors in weeks 2 and 3.", text)
+        self.assertIn("$500 · $500 · $500", text)
+        self.assertIn("5 demos, 500 doors in weeks 1 and 2. 4 demos, 500 doors in week 3.", text)
         self.assertIn("9 sales by 12/23 earns $2,000. 12 sales by 1/1 earns an extra $1,000.", text)
         self.assertIn("Self Gen worth 2", text)
         self.assertIn("A Self Gen sale counts twice.", text)
@@ -326,8 +326,8 @@ class PageTests(unittest.TestCase):
             self.assertEqual(
                 [(w["id"], w["start"], w["end"], w["demos"], w["doors"], w["cash"]) for w in body["fma_weeks"]],
                 [
-                    ("w1", "2026-12-02", "2026-12-09", 5, 500, 700),
-                    ("w2", "2026-12-10", "2026-12-16", 4, 500, 500),
+                    ("w1", "2026-12-02", "2026-12-09", 5, 500, 500),
+                    ("w2", "2026-12-10", "2026-12-16", 5, 500, 500),
                     ("w3", "2026-12-17", "2026-12-23", 4, 500, 500),
                 ],
             )

@@ -759,6 +759,8 @@ DEC1_LINKED = (
     ("1176845", "VJELjw9HlwpT9Ij1Sj5J", "Awaiting Income Qualification", "2026-12-18"),
     ("1175522", "CCOZPapACKNJeASzoPHY", "Audit Confirmed", "2026-11-29"),
 )
+# Former id-holds (lifted Dec 2, 2026, 7:56 PM). Still used as Comfort Home fixtures;
+# program="Comfort Home" is what holds them now, not the id lists.
 HELD_ENROLLMENT = "1176564"
 HELD_OPP = "JKz9f2thfRtVeXtFGA4y"
 NEVER_FIELD_IDS = {FIELD_STALL, FIELD_STEP_SINCE, FIELD_EMPOWER_YES}
@@ -983,7 +985,8 @@ class ForwardStageMoveTests(unittest.TestCase):
             _opp("opp-other", "buffalo-pipe", "c-other", pipelineStageId="other-stage", pipeline_name="Buffalo"),
             _opp("opp-mis", EMPOWER_PIPELINE_ID, "c-mis", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]),
         ]
-        # A wrong program label still cannot move the held opportunity.
+        # E-MISLABEL is EmPower+ and shares the former held opp id; that id hold is gone,
+        # so this opportunity now follows the portal. Comfort Home / REA still hold.
         opps[-1]["id"] = HELD_OPP
         links = [
             _exact_link(HELD_ENROLLMENT, HELD_OPP),
@@ -994,14 +997,14 @@ class ForwardStageMoveTests(unittest.TestCase):
             _exact_link("E-MISLABEL", HELD_OPP),
         ]
         plan = self._run(projects, opps, links, moves=True)
-        self.assertEqual(plan["puts"], [])
+        self.assertEqual({put["enrollmentId"] for put in plan["puts"]}, {"E-MISLABEL"})
         self.assertEqual(plan["autoCreates"], [])
         reasons = {row["enrollmentId"]: row["reason"] for row in plan["stageSkips"]}
-        self.assertEqual(reasons[HELD_ENROLLMENT], "held_enrollment")
+        self.assertEqual(reasons[HELD_ENROLLMENT], "comfort_home")
         self.assertEqual(reasons["E-COMFORT"], "comfort_home")
         self.assertEqual(reasons["E-REA"], "rea")
         self.assertEqual(reasons["E-OTHER"], "other_pipeline")
-        self.assertEqual(reasons["E-MISLABEL"], "held_opp")
+        self.assertNotIn("E-MISLABEL", reasons)
         self.assertNotIn("E-CLOSED", reasons)
         flags = [row for row in plan["mappingFlags"] if row.get("enrollmentId") == HELD_ENROLLMENT]
         self.assertEqual(flags[0]["step"], "Final Project Submission")
@@ -1174,7 +1177,7 @@ class ForwardStageMoveTests(unittest.TestCase):
         self.assertEqual({put["oppId"] for put in plan["puts"]}, {row[1] for row in DEC1_LINKED})
         self.assertNotIn(HELD_OPP, {put["oppId"] for put in plan["puts"]})
         holds = {row["enrollmentId"]: row["reason"] for row in plan["stageSkips"]}
-        self.assertEqual(holds[HELD_ENROLLMENT], "held_enrollment")
+        self.assertEqual(holds[HELD_ENROLLMENT], "comfort_home")
         # Exact match (Dec 2, 6:49 PM): opps in GHL-only stages move too.
         ghl_only_from = set()
         for put in plan["puts"]:
@@ -1566,12 +1569,33 @@ class StageAlignmentTests(unittest.TestCase):
                 stage_id, reason = empower_ghl_sync.portal_pipeline_stage_id({"id": "E", "step": step, "status": "Open"}, opp)
                 self.assertEqual((stage_id, reason), (GHL_STAGE_ID_BY_NAME[step], ""))
 
-    def test_held_opp_in_ghl_only_stage_still_never_moves(self):
+    def test_former_held_opp_now_follows_the_portal(self):
         from metrics.empower_ids import EMPOWER_PIPELINE_ID, GHL_STAGE_ID_BY_NAME
 
         opp = {"id": HELD_OPP, "pipelineId": EMPOWER_PIPELINE_ID, "pipelineStageId": GHL_STAGE_ID_BY_NAME["Sales Appointment Demo"], "status": "open"}
         stage_id, reason = empower_ghl_sync.portal_pipeline_stage_id({"id": "E-X", "step": "Workscope Review", "status": "Open"}, opp)
-        self.assertEqual((stage_id, reason), ("", "held_opp"))
+        self.assertEqual((stage_id, reason), (GHL_STAGE_ID_BY_NAME["Workscope Review"], ""))
+
+    def test_comfort_home_and_rea_assessment_steps_map_to_live_stages(self):
+        from metrics.empower_ids import NYHEP_STAGE_TARGET
+
+        live = {
+            "Portal Creation Needed",
+            "Contractor Assignment",
+            "Enrollment Acceptance",
+            "Workscope Submission",
+            "Workscope Review",
+            "Provisional Approval",
+            "Final Project Submission",
+            "Final Project Review",
+            "Final Technical Review",
+            "Funding Allocations",
+            "Payment",
+        }
+        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Submission"], "Enrollment Acceptance")
+        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Started"], "Enrollment Acceptance")
+        self.assertEqual(NYHEP_STAGE_TARGET["Assessment Review"], "Enrollment Acceptance")
+        self.assertTrue(set(NYHEP_STAGE_TARGET.values()) <= live)
 
     def test_provisional_approval_and_final_technical_review_get_their_own_stage(self):
         from metrics.empower_ids import EMPOWER_PIPELINE_ID, GHL_STAGE_ID_BY_NAME

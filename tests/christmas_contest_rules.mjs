@@ -16,8 +16,8 @@ assert.equal(CC.TIMEZONE, "America/Phoenix");
 assert.deepEqual(
   CC.FMA_WEEKS.map((w) => [w.id, w.start, w.end, w.demos, w.doors, w.cash]),
   [
-    ["w1", "2026-12-02", "2026-12-09", 5, 500, 700],
-    ["w2", "2026-12-10", "2026-12-16", 4, 500, 500],
+    ["w1", "2026-12-02", "2026-12-09", 5, 500, 500],
+    ["w2", "2026-12-10", "2026-12-16", 5, 500, 500],
     ["w3", "2026-12-17", "2026-12-23", 4, 500, 500],
   ],
 );
@@ -79,7 +79,7 @@ const demosByWeek = {
   w3: {},
 };
 
-// Mid week 1: Ada has both goals, so she earns the $700. Closers in the feed are not FMAs.
+// Mid week 1: Ada has both goals, so she earns the $500. Closers in the feed are not FMAs.
 const live = CC.buildFmas({ today: "2026-12-03", demosByWeek, roster });
 assert.equal(live.fmaOnly, true);
 assert.deepEqual(live.people.map((p) => p.name), ["Ada Frost", "Ben Holly", "Smith"]);
@@ -87,7 +87,7 @@ const ada = live.people[0];
 assert.equal(ada.weeks[0].demos.total, 5);
 assert.equal(ada.weeks[0].doors.total, 500); // 12/10 knocks fall in week 2
 assert.equal(ada.weeks[0].state, "earned");
-assert.equal(ada.earnedCash, 700);
+assert.equal(ada.earnedCash, 500);
 assert.equal(ada.earnedWeeks, 1);
 assert.equal(ada.weeks[1].doors.total, 90);
 assert.equal(ada.weeks[1].state, "upcoming");
@@ -124,10 +124,20 @@ assert.equal(demosOnly.people[0].earnedCash, 0);
 assert.equal(demosOnly.people[0].weeks[1].status, "live");
 assert.equal(demosOnly.people[0].weeks[2].state, "upcoming");
 
-// Week 2 and 3 use the 4-demo goal.
-const later = CC.buildFmas({
+// Week 2 uses the 5-demo goal. Week 3 stays at 4. Four demos in week 2 do not earn.
+const week2short = CC.buildFmas({
   today: "2026-12-20",
   demosByWeek: { w1: {}, w2: { Frost: 4 }, w3: { Frost: 4 } },
+  roster: [{ name: "Ada Frost", setterLastName: "Frost", daily: { "2026-12-12": { knocks: 500 }, "2026-12-18": { knocks: 700 } } }],
+});
+assert.equal(week2short.people[0].weeks[1].demos.met, false);
+assert.equal(week2short.people[0].weeks[1].state, "missed");
+assert.equal(week2short.people[0].weeks[2].state, "earned");
+assert.equal(week2short.people[0].earnedCash, 500);
+
+const later = CC.buildFmas({
+  today: "2026-12-20",
+  demosByWeek: { w1: {}, w2: { Frost: 5 }, w3: { Frost: 4 } },
   roster: [{ name: "Ada Frost", setterLastName: "Frost", daily: { "2026-12-12": { knocks: 500 }, "2026-12-18": { knocks: 700 } } }],
 });
 assert.equal(later.people[0].weeks[1].state, "earned");

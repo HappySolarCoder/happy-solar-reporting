@@ -4,8 +4,8 @@
  *
  * FMAs (door-to-door setters), three weeks. Each week pays when the FMA hits
  * the demo goal AND the door goal (the slide reads "5 demos, 500 doors").
- *   Week 1  12/2-12/9    5 demos, 500 doors  $700
- *   Week 2  12/10-12/16  4 demos, 500 doors  $500
+ *   Week 1  12/2-12/9    5 demos, 500 doors  $500
+ *   Week 2  12/10-12/16  5 demos, 500 doors  $500
  *   Week 3  12/17-12/23  4 demos, 500 doors  $500
  * Solar Consultants: 9 sales by 12/23 earns $2,000. 12 sales by 1/1 earns an
  * extra $1,000. Self Gen is worth 2 (a Self Gen sale counts twice).
@@ -19,8 +19,8 @@ var ChristmasContest = (function () {
   var PHX_OFFSET = "-07:00";
   var DOOR_GOAL = 500;
   var FMA_WEEKS = [
-    { id: "w1", label: "Week 1", start: "2026-12-02", end: "2026-12-09", demos: 5, doors: DOOR_GOAL, cash: 700 },
-    { id: "w2", label: "Week 2", start: "2026-12-10", end: "2026-12-16", demos: 4, doors: DOOR_GOAL, cash: 500 },
+    { id: "w1", label: "Week 1", start: "2026-12-02", end: "2026-12-09", demos: 5, doors: DOOR_GOAL, cash: 500 },
+    { id: "w2", label: "Week 2", start: "2026-12-10", end: "2026-12-16", demos: 5, doors: DOOR_GOAL, cash: 500 },
     { id: "w3", label: "Week 3", start: "2026-12-17", end: "2026-12-23", demos: 4, doors: DOOR_GOAL, cash: 500 }
   ];
   var SC_GOALS = [

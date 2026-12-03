@@ -4,9 +4,12 @@
 
 Writes the allowed NYHEP custom fields onto linked open Empower+ opportunities.
 pipelineStageId is sent on that same PUT only when EMPOWER_FORWARD_STAGE_MOVES
-is the string "true" and the mapped portal step is further along than the
-opportunity's current stage. Moves are forward only. An equal or later GHL
-stage is left where it is.
+is the string "true".
+
+Stage rule (Evan, Dec 2 2026): Portal Creation Needed is GHL-only. While the
+portal step still maps to it (Create an Enrollment), the opportunity stays
+where it is. Once the portal is past that point, the GHL stage must equal the
+mapped portal stage, so the opportunity is moved forward or back to match.
 
 Auto-create stays off unless EMPOWER_AUTO_CREATE_OPPS is the string "true".
 Created opportunities are posted to GoHighLevel only. They are not inserted
@@ -23,11 +26,17 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
+from pathlib import Path
 from zoneinfo import ZoneInfo
+
+API_DIR = Path(__file__).resolve().parent
+if str(API_DIR) not in sys.path:
+    sys.path.insert(0, str(API_DIR))
 
 from metrics.empower_alerts import evaluate_jobs, stall_summary
 from metrics.empower_ghl_events import diff_ghl_stage_events, load_open_ghl_events
@@ -311,11 +320,16 @@ def _stage_hold(project: dict, opp: dict | None, reason: str) -> dict:
     }
 
 
-def forward_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
-    """Stage id to send, and why none is sent.
+PORTAL_CREATION_POS = GHL_STAGE_INDEX[GHL_STAGE_ID_BY_NAME["Portal Creation Needed"]]
 
-    The mapped position must be greater than the current position. Audit
-    Cancelled is never a destination and is never moved out of.
+
+def portal_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
+    """Stage id to send so GHL equals the mapped portal stage, and why none is sent.
+
+    Nothing moves while the portal step maps to Portal Creation Needed or an
+    earlier stage. Past that point the opportunity is moved to the mapped
+    stage, forward or back. Audit Cancelled is never a destination and is never
+    moved out of.
     """
     if not is_empower_opp(opp):
         return "", "other_pipeline"
@@ -331,15 +345,21 @@ def forward_pipeline_stage_id(project: dict, opp: dict) -> tuple[str, str]:
     mapped_pos = NYHEP_STAGE_POS.get(step)
     if mapped_pos is None:
         return "", "unmapped_step"
+    if mapped_pos <= PORTAL_CREATION_POS:
+        return "", "portal_creation"
     current_pos = GHL_STAGE_INDEX.get(current_id)
     if current_pos is None:
         return "", "unknown_current_stage"
-    if mapped_pos <= current_pos:
-        return "", "not_ahead"
+    if mapped_pos == current_pos:
+        return "", "in_sync"
     stage_id = mapped_stage_id(step)
     if not stage_id or stage_id == GHL_STAGE_ID_BY_NAME["Audit Cancelled"]:
         return "", "audit_cancelled"
     return stage_id, ""
+
+
+# Older name kept for callers and tests.
+forward_pipeline_stage_id = portal_pipeline_stage_id
 
 
 def mapping_flags(projects: list[dict]) -> list[dict]:
@@ -481,12 +501,17 @@ def run_shadow_sync(
         stage_id = ""
         stage_move = None
         if moves_on:
-            stage_id, reason = forward_pipeline_stage_id(project, opp)
+            stage_id, reason = portal_pipeline_stage_id(project, opp)
             if reason:
                 stage_skips.append(_stage_hold(project, opp, reason))
             elif stage_id:
                 current_id = _stage_id(opp)
                 stage_move = {
+                    "direction": (
+                        "back"
+                        if GHL_STAGE_INDEX.get(stage_id, -1) < GHL_STAGE_INDEX.get(current_id, -1)
+                        else "forward"
+                    ),
                     "enrollmentId": enrollment_id,
                     "oppId": _opp_id(opp),
                     "fromStage": GHL_STAGE_NAME.get(current_id, ""),
@@ -555,7 +580,16 @@ def run_shadow_sync(
         return plan
     if not dry_run and client is not None:
         for put in puts:
-            client("PUT", f"/opportunities/{put['oppId']}", put["body"])
+            try:
+                client("PUT", f"/opportunities/{put['oppId']}", put["body"])
+                put["sent"] = True
+            except Exception as exc:
+                put["sent"] = False
+                put["error"] = type(exc).__name__
+                print(
+                    f"empower_ghl_sync put failed opp={put['oppId']} error={type(exc).__name__}",
+                    file=sys.stderr,
+                )
         if auto_create_enabled():
             for create in auto_creates:
                 client(
@@ -644,13 +678,13 @@ def after_ingest(db, cleaned: dict, matches: list | None) -> dict[str, int]:
         db=db,
     )
     sent = client is not None
+    delivered = [put for put in plan["puts"] if put.get("sent")] if sent else []
     return {
         "linkWrites": len(plan["links"]),
         "ghlStageEventWrites": len(plan["stageEvents"]),
-        "ghlPuts": len(plan["puts"]) if sent else 0,
-        "ghlStageMoves": (
-            sum(1 for put in plan["puts"] if put.get("body", {}).get("pipelineStageId")) if sent else 0
-        ),
+        "ghlPuts": len(delivered),
+        "ghlStageMoves": sum(1 for put in delivered if put.get("body", {}).get("pipelineStageId")),
+        "ghlPutErrors": sum(1 for put in plan["puts"] if put.get("sent") is False) if sent else 0,
     }
 
 

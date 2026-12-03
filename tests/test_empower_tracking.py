@@ -899,7 +899,7 @@ class ForwardStageMoveTests(unittest.TestCase):
         self.assertEqual(again["puts"], [])
         self.assertEqual(len(writes), 2)
 
-    def test_no_move_when_equal_or_behind(self):
+    def test_equal_stays_and_ahead_moves_back_to_portal_stage(self):
         equal_project = _open_project("E-EQ")
         equal_opp = _opp("opp-eq", EMPOWER_PIPELINE_ID, "c-eq", pipelineStageId=WORKSCOPE_SUBMITTED, customFields=[])
         behind_project = _open_project("E-BEHIND")
@@ -917,11 +917,53 @@ class ForwardStageMoveTests(unittest.TestCase):
             moves=True,
         )
         self.assertEqual(len(plan["puts"]), 2)
-        for put in plan["puts"]:
-            self._assert_body(put["body"])
+        puts = {put["enrollmentId"]: put for put in plan["puts"]}
+        self._assert_body(puts["E-EQ"]["body"])
+        self._assert_body(puts["E-BEHIND"]["body"], stage_id=WORKSCOPE_SUBMITTED)
+        self.assertEqual(puts["E-BEHIND"]["stageMove"]["direction"], "back")
+        self.assertEqual(puts["E-BEHIND"]["stageMove"]["fromStage"], "Paid")
         reasons = {row["enrollmentId"]: row["reason"] for row in plan["stageSkips"]}
-        self.assertEqual(reasons["E-EQ"], "not_ahead")
-        self.assertEqual(reasons["E-BEHIND"], "not_ahead")
+        self.assertEqual(reasons["E-EQ"], "in_sync")
+        self.assertNotIn("E-BEHIND", reasons)
+
+    def test_portal_creation_stays_until_portal_is_past_it(self):
+        for stage in ("Portal Creation Needed", "Income Documents Needed"):
+            project = _open_project("E-NEW", step="Create an Enrollment")
+            opp = _opp("opp-new", EMPOWER_PIPELINE_ID, "c-new", pipelineStageId=GHL_STAGE_ID_BY_NAME[stage], customFields=[])
+            plan = self._run([project], [opp], [_exact_link("E-NEW", "opp-new")], moves=True)
+            self.assertTrue(all("pipelineStageId" not in put["body"] for put in plan["puts"]))
+            reasons = {row["enrollmentId"]: row["reason"] for row in plan["stageSkips"]}
+            self.assertEqual(reasons["E-NEW"], "portal_creation")
+        project = _open_project("E-NEW", step="Contractor Assignment")
+        opp = _opp(
+            "opp-new",
+            EMPOWER_PIPELINE_ID,
+            "c-new",
+            pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"],
+            customFields=[],
+        )
+        plan = self._run([project], [opp], [_exact_link("E-NEW", "opp-new")], moves=True)
+        self.assertEqual(plan["puts"][0]["body"]["pipelineStageId"], GHL_STAGE_ID_BY_NAME["Waiting on Assignment"])
+        self.assertEqual(plan["puts"][0]["stageMove"]["direction"], "forward")
+
+    def test_failed_put_is_counted_and_others_still_send(self):
+        projects = [_open_project("E-A"), _open_project("E-B")]
+        opps = [
+            _opp("opp-a", EMPOWER_PIPELINE_ID, "c-a", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"], customFields=[]),
+            _opp("opp-b", EMPOWER_PIPELINE_ID, "c-b", pipelineStageId=GHL_STAGE_ID_BY_NAME["Portal Creation Needed"], customFields=[]),
+        ]
+        sent = []
+
+        def client(method, path, body):
+            if path.endswith("opp-a"):
+                raise RuntimeError("boom")
+            sent.append(path)
+            return {}
+
+        plan = self._run(projects, opps, [_exact_link("E-A", "opp-a"), _exact_link("E-B", "opp-b")], moves=True, dry_run=False, client=client)
+        self.assertEqual(sent, ["/opportunities/opp-b"])
+        status = {put["oppId"]: put.get("sent") for put in plan["puts"]}
+        self.assertEqual(status, {"opp-a": False, "opp-b": True})
 
     def test_skips_comfort_home_held_opp_closed_rea_and_other_pipeline(self):
         projects = [
@@ -1162,7 +1204,7 @@ class ForwardStageMoveTests(unittest.TestCase):
             opp["customFields"].append(_yes_field())
         second = self._run(projects, opps, links, moves=True)
         self.assertEqual(second["puts"], [])
-        self.assertTrue(all(row["reason"] == "not_ahead" for row in second["stageSkips"] if row["enrollmentId"] in {item[0] for item in DEC1_LINKED}))
+        self.assertTrue(all(row["reason"] == "in_sync" for row in second["stageSkips"] if row["enrollmentId"] in {item[0] for item in DEC1_LINKED}))
 
         third = self._run(projects, opps, links, moves=True, now=datetime(2026, 12, 2, 9, 0, tzinfo=PHOENIX))
         self.assertEqual({put["oppId"] for put in third["puts"]}, {row[1] for row in DEC1_LINKED})

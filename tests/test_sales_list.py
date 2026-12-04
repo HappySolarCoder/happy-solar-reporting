@@ -465,8 +465,8 @@ class SalesGrainParityTests(unittest.TestCase):
         self.assertEqual(payload["filters"]["salesperson"], "Alex Rivera")
         self.assertIn("dashboardNote", [c["key"] for c in payload["columns"]])
         self.assertEqual([c["key"] for c in payload["columns"][:3]], ["submissionDate", "client", "installer"])
-        self.assertEqual(payload["columns"][14]["key"], "notes")
-        self.assertEqual(payload["columns"][15]["key"], "dashboardNote")
+        self.assertEqual(payload["columns"][15]["key"], "notes")
+        self.assertEqual(payload["columns"][16]["key"], "dashboardNote")
         keys = [column["key"] for column in payload["columns"]]
         self.assertEqual(keys[keys.index("asi") + 1], "asiTyler")
         self.assertEqual(payload["columns"][keys.index("asiTyler")]["label"], "ASI Tyler")
@@ -725,12 +725,29 @@ class ColumnOrderTests(unittest.TestCase):
         self.assertEqual(keys, list(sales_list.SALES_LIST_COLUMN_KEYS))
         self.assertEqual(len(keys), len(set(keys)))
         essential_keys = [key for key, _label in essential.ESSENTIAL_COLUMNS]
-        self.assertEqual(set(keys) - {"dashboardNote", "asiTyler"}, set(essential_keys))
+        self.assertEqual(set(keys) - {"dashboardNote", "asiTyler", "saleType"}, set(essential_keys))
         self.assertEqual(keys[keys.index("asi") + 1], "asiTyler")
         self.assertEqual(dict(sales_list.SALES_LIST_COLUMNS)["asiTyler"], "ASI Tyler")
         self.assertEqual(essential_keys[0], "submissionDate")
         self.assertNotEqual(essential_keys[1], "client")
         self.assertNotEqual(essential_keys[2], "installer")
+
+    def test_sale_type_column_follows_finance_type(self):
+        keys = [key for key, _label in sales_list.SALES_LIST_COLUMNS]
+        self.assertEqual(keys[keys.index("financeType") + 1], "saleType")
+        self.assertEqual(dict(sales_list.SALES_LIST_COLUMNS)["saleType"], "Sale Type")
+
+    def test_sale_type_read_from_contact_field_and_blank_for_old_sales(self):
+        fid = essential.SALE_TYPE_FIELD_ID
+        self.assertEqual(fid, "qONu0oPd1gCmKl9KvFWI")
+        row = essential.build_essential_row(
+            contact={"customFields": [{"id": fid, "value": "Solar+Empower+ Tier 1"}]},
+            contact_id="c1", sold_date="2026-12-04", salesperson="x")
+        self.assertEqual(row["saleType"], "Solar+Empower+ Tier 1")
+        old = essential.build_essential_row(contact={"customFields": []}, contact_id="c2", sold_date="2026-01-01", salesperson="x")
+        self.assertEqual(old["saleType"], "")
+        self.assertTrue(sales_list.row_matches_search(row, "comfort") is False)
+        self.assertTrue(sales_list.row_matches_search(row, "tier 1"))
 
 
 class SearchAndSortTests(unittest.TestCase):

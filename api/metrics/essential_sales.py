@@ -29,6 +29,7 @@ if str(METRICS_DIR) not in sys.path:
 from sales import SalesMetricContract, compute_sales, get_db
 
 FINANCE_TYPE_FIELD_ID = "gaUfeEjWzA0jOmyuIUKg"
+SALE_TYPE_FIELD_ID = "qONu0oPd1gCmKl9KvFWI"  # Sale Type (contact, single option)
 CLIENT_FIELD_ID = "mgGFiaHdEFf6lwiKu513"
 ASI_FIELD_ID = "kD6CYjEawVwDSmyjurbT"
 SIZE_FIELD_ID = "MVpb9cXvTFTdUVjqybQl"
@@ -116,6 +117,7 @@ def build_essential_row(
         "contactId": contact_id,
         "submissionDate": sold_date or "",
         "financeType": raw_text(custom_field_raw(contact, FINANCE_TYPE_FIELD_ID)).strip(),
+        "saleType": raw_text(custom_field_raw(contact, SALE_TYPE_FIELD_ID)).strip(),
         "client": client_display(contact, custom_field_raw(contact, CLIENT_FIELD_ID)),
         "salesperson": salesperson or "",
         "wc": "",

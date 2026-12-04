@@ -213,6 +213,9 @@ class PageTests(unittest.TestCase):
         self.assertIn("9 sales by 12/23 earns $2,000. 12 sales by 1/1 earns an extra $1,000.", text)
         self.assertIn("Self Gen worth 2", text)
         self.assertIn("A Self Gen sale counts twice.", text)
+        self.assertIn("Sales by opportunity owner, from 12/1.", text)
+        self.assertNotIn("from 12/2.", text)
+        self.assertIn("Dec 2 – Jan 1", text)
         self.assertIn("CC.closerBreakdown(person)", html)
         self.assertIn(' + " total " + countUnit(', html)
         self.assertIn(' + " self gen"', html)
@@ -290,11 +293,11 @@ class PageTests(unittest.TestCase):
         )
         self.assertEqual(
             feeds["sales"]["g1"],
-            "/api/metrics/sales?oc_raw=1&format=json&start=2026-12-02&end=2026-12-23",
+            "/api/metrics/sales?oc_raw=1&format=json&start=2026-12-01&end=2026-12-23",
         )
         self.assertEqual(
             feeds["sales"]["g2"],
-            "/api/metrics/sales?oc_raw=1&format=json&start=2026-12-02&end=2027-01-01",
+            "/api/metrics/sales?oc_raw=1&format=json&start=2026-12-01&end=2027-01-01",
         )
         self.assertEqual(feeds["self_gen"]["g1"], feeds["sales"]["g1"] + "&lead_source=Self%20Gen")
         self.assertEqual(feeds["self_gen"]["g2"], feeds["sales"]["g2"] + "&lead_source=Self%20Gen")
@@ -338,8 +341,8 @@ class PageTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(
-                [(g["end"], g["sales"], g["cash"]) for g in body["solar_consultants"]["goals"]],
-                [("2026-12-23", 9, 2000), ("2027-01-01", 12, 1000)],
+                [(g["start"], g["end"], g["sales"], g["cash"]) for g in body["solar_consultants"]["goals"]],
+                [("2026-12-01", "2026-12-23", 9, 2000), ("2026-12-01", "2027-01-01", 12, 1000)],
             )
             self.assertEqual(body["solar_consultants"]["self_gen_weight"], 2)
             self.assertNotIn("@", raw.decode())

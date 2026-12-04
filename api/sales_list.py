@@ -297,7 +297,7 @@ function identityBlob(row) {
   return [
     row.client, row.address, row.email, row.phone,
     row.salesperson, row.installer, row.contactId,
-    row.notes, row.dashboardNote, row.wc, row.asiTyler
+    row.notes, row.dashboardNote, row.wc, row.asiTyler, row.saleType
   ].join(' ').toLowerCase();
 }
 function rowMatchesSearch(row, q) {
@@ -390,6 +390,8 @@ function renderTable(el, columns, rows) {
             html += esc(r.asiTyler);
           }
           html += '</td>';
+        } else if (c.key === 'saleType') {
+          html += '<td>' + (r.saleType ? esc(r.saleType) : '&mdash;') + '</td>';
         } else {
           var cls = (c.key === 'notes') ? ' class="notes"' : '';
           html += '<td' + cls + '>' + esc(r[c.key]) + '</td>';

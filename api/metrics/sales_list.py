@@ -47,6 +47,7 @@ SEARCH_FIELDS: tuple[str, ...] = (
     "phone",
     "salesperson",
     "installer",
+    "saleType",
     "contactId",
     "notes",
     "dashboardNote",
@@ -101,7 +102,7 @@ INSTALLER_ALIASES: dict[str, frozenset[str]] = {
 # Date sold stays first. Evan: client name 2nd, installer 3rd. Remaining
 # Essential-tab fields keep their prior relative order, plus dashboard notes.
 _ESSENTIAL_LABELS = {key: label for key, label in ESSENTIAL_COLUMNS}
-_EXTRA_LABELS = {"dashboardNote": "Dashboard notes", "asiTyler": "ASI Tyler"}
+_EXTRA_LABELS = {"dashboardNote": "Dashboard notes", "asiTyler": "ASI Tyler", "saleType": "Sale Type"}
 ASI_TYLER_VALUES = ("", "Yes", "No")
 WC_MAX_LENGTH = 200
 SALES_LIST_COLUMN_KEYS: tuple[str, ...] = (
@@ -109,6 +110,7 @@ SALES_LIST_COLUMN_KEYS: tuple[str, ...] = (
     "client",
     "installer",
     "financeType",
+    "saleType",
     "salesperson",
     "wc",
     "asi",

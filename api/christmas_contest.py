@@ -25,9 +25,10 @@ metric feeds (read-only GETs):
   demos, and the Sweeper/Rehash exception. Credit is the setter last name.
 - /api/metrics/fma_weekly_review?oc_raw=1&format=json&start=2026-12-02&end=2026-12-23
   people[].display_name, ghl_setter_last_name and daily[date].knocks (doors).
-- /api/metrics/sales?oc_raw=1&format=json&start=2026-12-02&end=<12/23 or 1/1>
+- /api/metrics/sales?oc_raw=1&format=json&start=2026-12-01&end=<12/23 or 1/1>
   breakdowns.sales_by_owner (the opportunity owner), and the same call with
   lead_source=Self Gen for the Self Gen count that is worth 2.
+  Consultant sales windows start 2026-12-01.
 
 Dates, countdowns, and the clock are America/Phoenix. The metric feeds cut
 their days in America/New_York and ignore a timezone parameter (locked).
@@ -65,6 +66,7 @@ BLOOM_VIEW_ROLES = frozenset({"manager", "coach"})
 TIMEZONE = "America/Phoenix"
 METRICS_TIMEZONE = "America/New_York"
 CONTEST_START = "2026-12-02"
+SC_START = "2026-12-01"
 DOOR_GOAL = 500
 SELF_GEN_WEIGHT = 2
 
@@ -74,8 +76,8 @@ FMA_WEEKS = (
     {"id": "w3", "label": "Week 3", "start": "2026-12-17", "end": "2026-12-23", "demos": 4, "doors": DOOR_GOAL, "cash": 500},
 )
 SC_GOALS = (
-    {"id": "g1", "label": "9 sales by 12/23", "start": CONTEST_START, "end": "2026-12-23", "sales": 9, "cash": 2000},
-    {"id": "g2", "label": "12 sales by 1/1", "start": CONTEST_START, "end": "2027-01-01", "sales": 12, "cash": 1000},
+    {"id": "g1", "label": "9 sales by 12/23", "start": SC_START, "end": "2026-12-23", "sales": 9, "cash": 2000},
+    {"id": "g2", "label": "12 sales by 1/1", "start": SC_START, "end": "2027-01-01", "sales": 12, "cash": 1000},
 )
 
 ROSTER_QUERY = (
@@ -411,7 +413,7 @@ __NAV_CSS__
     </section>
     <section class="cc-section" aria-labelledby="ccScTitle">
       <h2 id="ccScTitle">Solar Consultants</h2>
-      <p class="cc-legend">Sales by opportunity owner, from 12/2. A Self Gen sale counts twice.</p>
+      <p class="cc-legend">Sales by opportunity owner, from 12/1. A Self Gen sale counts twice.</p>
       <div id="ccGoalCards" class="cc-cards"></div>
       <div id="ccClosers" class="cc-list"></div>
     </section>

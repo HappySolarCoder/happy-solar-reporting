@@ -9,6 +9,7 @@
  *   Week 3  12/17-12/23  4 demos, 500 doors  $500
  * Solar Consultants: 9 sales by 12/23 earns $2,000. 12 sales by 1/1 earns an
  * extra $1,000. Self Gen is worth 2 (a Self Gen sale counts twice).
+ * Consultant sales count from 12/1 (FMA weeks still start 12/2).
  *
  * Calendar days and countdowns are America/Phoenix (UTC-7, no daylight time).
  * Counts come from the locked metric feeds, which cut their days in
@@ -24,8 +25,8 @@ var ChristmasContest = (function () {
     { id: "w3", label: "Week 3", start: "2026-12-17", end: "2026-12-23", demos: 4, doors: DOOR_GOAL, cash: 500 }
   ];
   var SC_GOALS = [
-    { id: "g1", label: "9 sales by 12/23", start: "2026-12-02", end: "2026-12-23", sales: 9, cash: 2000 },
-    { id: "g2", label: "12 sales by 1/1", start: "2026-12-02", end: "2027-01-01", sales: 12, cash: 1000 }
+    { id: "g1", label: "9 sales by 12/23", start: "2026-12-01", end: "2026-12-23", sales: 9, cash: 2000 },
+    { id: "g2", label: "12 sales by 1/1", start: "2026-12-01", end: "2027-01-01", sales: 12, cash: 1000 }
   ];
   var SELF_GEN_WEIGHT = 2;
 
@@ -351,7 +352,7 @@ var ChristmasContest = (function () {
   }
 
   // Actual sales and Self Gen counts under the name, not the doubled progress total.
-  // Uses the 1/1 goal, which includes every contest sale from 12/2.
+  // Uses the 1/1 goal, which includes every contest sale from 12/1.
   function closerBreakdown(person) {
     if (!person || !person.goals || !person.goals[1]) return "";
     var g = person.goals[1];

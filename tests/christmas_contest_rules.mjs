@@ -22,12 +22,15 @@ assert.deepEqual(
   ],
 );
 assert.deepEqual(
-  CC.SC_GOALS.map((g) => [g.id, g.end, g.sales, g.cash]),
+  CC.SC_GOALS.map((g) => [g.id, g.start, g.end, g.sales, g.cash]),
   [
-    ["g1", "2026-12-23", 9, 2000],
-    ["g2", "2027-01-01", 12, 1000],
+    ["g1", "2026-12-01", "2026-12-23", 9, 2000],
+    ["g2", "2026-12-01", "2027-01-01", 12, 1000],
   ],
 );
+assert.equal(CC.rangeStatus(CC.SC_GOALS[0], "2026-12-01"), "live");
+assert.equal(CC.lengthDays(CC.SC_GOALS[0]), 23);
+assert.equal(CC.lengthDays(CC.SC_GOALS[1]), 32);
 assert.equal(CC.SELF_GEN_WEIGHT, 2);
 
 // Phoenix calendar: a week is live through its last Phoenix day.
@@ -182,12 +185,12 @@ assert.equal(rudy.goals[1].met, false);
 assert.equal(rudy.earnedCash, 2000);
 const jolie = closers.people[2];
 assert.equal(jolie.goals[0].total, 3);
-assert.equal(jolie.goals[0].state, "on-pace"); // 3 in 4 days over 22 days projects to 16
+assert.equal(jolie.goals[0].state, "on-pace"); // 3 in 5 days over 23 days projects to about 14
 assert.equal(CC.closerBreakdown(nick), "12 total sales, 0 self gen");
 assert.equal(CC.closerBreakdown(rudy), "6 total sales, 3 self gen");
 assert.equal(CC.closerBreakdown(jolie), "2 total sales, 1 self gen");
 const slow = CC.buildClosers({ today: "2026-12-20", sales: { g1: { A: 3 }, g2: { A: 3 } }, selfGen: { g1: {}, g2: {} } });
-assert.equal(slow.people[0].goals[0].state, "behind"); // 3 in 19 days over 22 days projects to about 3.5
+assert.equal(slow.people[0].goals[0].state, "behind"); // 3 in 20 days over 23 days projects to about 3.5
 assert.equal(closers.people.some((p) => /unassigned/i.test(p.name)), false);
 
 // Self Gen feed missing: plain sales stand, flagged.

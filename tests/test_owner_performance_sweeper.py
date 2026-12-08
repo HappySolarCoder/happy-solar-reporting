@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Sales Dashboard Owner Performance leaves Sweeper/Rehash off every owner.
+"""Sales Dashboard Owner Performance.
+
+Opps Ran leaves Sweeper/Rehash off every owner. Sales count every sold opp
+for its opportunity owner, including Sweeper/Rehash sales (Evan, 2026-12-08).
 
 October 1–20, 2026 (America/New_York) Owner Performance matched
 opportunities_ran (appointmentOccurredAt) and sales (Sold Date). The row
@@ -145,8 +148,17 @@ class OwnerPerformanceRuleTests(unittest.TestCase):
         html = (API / "sales_dashboard.py").read_text(encoding="utf-8")
         self.assertNotIn("Ollie Calabrese / Jeff Salas", html)
         self.assertIn("Jeff Salas and Ollie Calabrese are different GHL owners", html)
+        # Evan, 2026-12-08: Owner Performance sales count every sold opp for its
+        # opportunity owner, including Sweeper/Rehash sales. Only the Ran fetch
+        # still sends the exclusion.
         self.assertEqual(html.count("exclude_sweeper_rehash=1"), 1)
-        self.assertEqual(html.count("${ownerSweeperParam}"), 2)
+        self.assertEqual(html.count("${ownerRanSweeperParam}"), 1)
+        self.assertNotIn("${ownerSweeperParam}", html)
+        for line in html.splitlines():
+            if "fetch(`/api/metrics/sales" in line:
+                self.assertNotIn("exclude_sweeper_rehash", line)
+            if "fetch(`/api/metrics/opportunities_ran" in line and "ownerLeadParam" in line:
+                self.assertIn("${ownerRanSweeperParam}", line)
         for line in html.splitlines():
             if "const salesUrl" in line or "const ranUrl" in line:
                 self.assertNotIn("exclude_sweeper_rehash", line)

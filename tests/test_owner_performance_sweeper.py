@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Sales Dashboard Owner Performance.
 
-Opps Ran leaves Sweeper/Rehash off every owner. Sales count every sold opp
-for its opportunity owner, including Sweeper/Rehash sales (Evan, 2026-12-08).
+Sales and Opps Ran both count every opp for its opportunity owner, including
+Sweeper/Rehash (Evan, 2026-12-08). The dashboard sends no exclude_sweeper_rehash.
 
 October 1–20, 2026 (America/New_York) Owner Performance matched
 opportunities_ran (appointmentOccurredAt) and sales (Sold Date). The row
@@ -131,7 +131,7 @@ class OwnerPerformanceRuleTests(unittest.TestCase):
             self.assertFalse(excluded_from_owner_performance(lead, ""))
         self.assertEqual(sum(1 for _lead, sweeper in JEFF_EXCLUDED if sweeper == "Diamond"), 13)
 
-    def test_flag_defaults_off_and_only_the_owner_fetches_send_it(self):
+    def test_flag_stays_in_metrics_and_the_dashboard_does_not_send_it(self):
         ran_src = (METRICS / "opportunities_ran.py").read_text(encoding="utf-8")
         sales_src = (METRICS / "sales.py").read_text(encoding="utf-8")
         self.assertIn("exclude_sweeper_rehash: bool = False", ran_src)
@@ -148,19 +148,20 @@ class OwnerPerformanceRuleTests(unittest.TestCase):
         html = (API / "sales_dashboard.py").read_text(encoding="utf-8")
         self.assertNotIn("Ollie Calabrese / Jeff Salas", html)
         self.assertIn("Jeff Salas and Ollie Calabrese are different GHL owners", html)
-        # Evan, 2026-12-08: Owner Performance sales count every sold opp for its
-        # opportunity owner, including Sweeper/Rehash sales. Only the Ran fetch
-        # still sends the exclusion.
-        self.assertEqual(html.count("exclude_sweeper_rehash=1"), 1)
-        self.assertEqual(html.count("${ownerRanSweeperParam}"), 1)
-        self.assertNotIn("${ownerSweeperParam}", html)
-        for line in html.splitlines():
-            if "fetch(`/api/metrics/sales" in line:
-                self.assertNotIn("exclude_sweeper_rehash", line)
-            if "fetch(`/api/metrics/opportunities_ran" in line and "ownerLeadParam" in line:
-                self.assertIn("${ownerRanSweeperParam}", line)
+        # Evan, 2026-12-08: Owner Performance sales and Opps Ran both count
+        # every opp for its owner, including Sweeper/Rehash. The dashboard
+        # sends no exclusion.
+        self.assertNotIn("exclude_sweeper_rehash", html)
+        self.assertNotIn("ownerRanSweeperParam", html)
+        self.assertNotIn("ownerSweeperParam", html)
+        self.assertIn(
+            "Sales and Opps Ran both count every opp for its owner, including Sweeper/Rehash (Evan, 2026-12-08)",
+            html,
+        )
         for line in html.splitlines():
             if "const salesUrl" in line or "const ranUrl" in line:
+                self.assertNotIn("exclude_sweeper_rehash", line)
+            if "fetch(`/api/metrics/sales" in line or "fetch(`/api/metrics/opportunities_ran" in line:
                 self.assertNotIn("exclude_sweeper_rehash", line)
         self.assertIn("lead_source=${encodeURIComponent('Self Gen')}", html)
 

@@ -529,7 +529,7 @@ __DASHBOARD_NAV_HTML__
         <div class="card-header">
           <div>
             <div class="card-title">Owner Performance</div>
-            <div class="meta">Opp2Prelim = Sales / Opps Ran (Opps Ran uses appointmentOccurredAt month window). Each owner is their own row. Sales: each sold opp counts for its opportunity owner, including Sweeper/Rehash sales (Evan, 2026-12-08). Opps Ran still leaves Sweeper/Rehash opportunities off every owner: lead source Sweeper or Rehash, or a filled Sweeper/Rehash Last Name.</div>
+            <div class="meta">Opp2Prelim = Sales / Opps Ran (Opps Ran uses appointmentOccurredAt month window). Each owner is their own row. Sales and Opps Ran both count every opp for its owner, including Sweeper/Rehash (Evan, 2026-12-08).</div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <div class="meta" style="margin-top:0">Lead Gen Source</div>
@@ -766,9 +766,8 @@ __DASHBOARD_NAV_HTML__
 
     const salesUrl = `/api/metrics/sales?format=json&year=${encodeURIComponent(y)}&month=${encodeURIComponent(m)}${rp}`;
     const ranUrl = `/api/metrics/opportunities_ran?format=json&year=${encodeURIComponent(y)}&month=${encodeURIComponent(m)}${rp}`; // now filtered by appointmentOccurredAt
-    // Ran keeps the Sweeper/Rehash exclusion. Sales does not (Evan, 2026-12-08):
-    // the opp owner keeps every sold opp; Sweeper/Rehash Last Name only moves setter credit.
-    const ownerRanSweeperParam = '&exclude_sweeper_rehash=1';
+    // Owner Performance sales and Opps Ran both count every opp for its owner,
+    // including Sweeper/Rehash (Evan, 2026-12-08). Neither fetch sends the exclusion.
 
     const ownerLeadSel = document.getElementById('ownerLeadSource');
     const ownerLead = ownerLeadSel ? String(ownerLeadSel.value || '') : '';
@@ -802,7 +801,7 @@ __DASHBOARD_NAV_HTML__
     // Owner table uses optional Lead Gen Source filter
     const [ownerSalesRes, ownerRanRes] = await Promise.all([
       fetch(`/api/metrics/sales?format=json&year=${encodeURIComponent(y)}&month=${encodeURIComponent(m)}${rp}${ownerLeadParam}`),
-      fetch(`/api/metrics/opportunities_ran?format=json&year=${encodeURIComponent(y)}&month=${encodeURIComponent(m)}${rp}${ownerLeadParam}${ownerRanSweeperParam}`)
+      fetch(`/api/metrics/opportunities_ran?format=json&year=${encodeURIComponent(y)}&month=${encodeURIComponent(m)}${rp}${ownerLeadParam}`)
     ]);
     if (!ownerSalesRes || !ownerRanRes) return;
 

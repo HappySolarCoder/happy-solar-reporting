@@ -6,6 +6,10 @@ Evan, 2026-11-11 (ticket 86bd1yacq): Summary Sales go through
 metrics.sales.compute_sales, the same contract as the Sales Dashboard owner
 table. The August Maecker "pie 36" appointment-date lock is retired. Opps Ran,
 Demos, and the pie stay on appointmentOccurredAt.
+
+Evan, 2026-12-08: per-rep sales count every sold opp for its owner, including
+Sweeper/Rehash sales. sold_date_sales_by_owner does not pass
+exclude_sweeper_rehash.
 """
 
 from __future__ import annotations
@@ -79,7 +83,9 @@ class CompletedSaleBucketTests(unittest.TestCase):
 class OverviewContractTests(unittest.TestCase):
     def test_summary_sales_use_compute_sales_not_pie_buckets(self):
         self.assertIn("from sales import SalesMetricContract, compute_sales", SC_OVERVIEW_SRC)
-        self.assertIn("exclude_sweeper_rehash=True,", SC_OVERVIEW_SRC)
+        # Evan, 2026-12-08: the opp owner keeps every sale. SC Overview must not
+        # pass the Sweeper/Rehash sales exclusion.
+        self.assertNotIn("exclude_sweeper_rehash", SC_OVERVIEW_SRC)
         self.assertIn('owner_rows[owner]["sales"] = int(count)', SC_OVERVIEW_SRC)
         self.assertIn('"sales": sum(int(r["sales"]) for r in rows),', SC_OVERVIEW_SRC)
         self.assertNotIn("if is_completed_sale_outcome_bucket(outcome_bucket):", SC_OVERVIEW_SRC)
@@ -279,7 +285,7 @@ def five_case_db():
         "c2": _contact("c2", "2026-11-04"),
         # 3. Sale Cancelled with a blank Sold Date: excluded from both months.
         "c3": _contact("c3", ""),
-        # 4. Diamond sweeper sale: credited to the owner (Jeff). Other sweepers stay out.
+        # 4. Sweeper and Rehash sales stay with the opp owner (Jeff, Quincy).
         "c4": _contact("c4", "2026-10-20", "Sweeper", "Diamond"),
         "c4b": _contact("c4b", "2026-10-21", "Rehash", "Smith"),
         # 5. Duplicate contact: two sold opps, counted once.
@@ -364,24 +370,26 @@ class SoldDateSalesFixtureTests(unittest.TestCase):
 
     def test_case3_sale_cancelled_with_blank_sold_date_is_excluded(self):
         payload = _payload(five_case_db(), 10)
-        # Quincy: c5 (once) + c7 dated Sale Cancelled. o3 (blank Sold Date) adds nothing.
-        self.assertEqual(_sales_by_name(payload)["Quincy Sermons"], 2)
+        # Quincy: c4b Rehash + c5 (once) + c7 dated Sale Cancelled.
+        # o3 (blank Sold Date) adds nothing.
+        self.assertEqual(_sales_by_name(payload)["Quincy Sermons"], 3)
         self.assertEqual(_sales_by_name(_payload(five_case_db(), 11)).get("Quincy Sermons"), None)
 
-    def test_case4_diamond_sweeper_sale_is_credited_to_the_owner(self):
+    def test_case4_sweeper_and_rehash_sales_stay_with_the_opp_owner(self):
         by_name = _sales_by_name(_payload(five_case_db(), 10))
+        # Diamond Sweeper sale (o4) stays with Jeff. Non-Diamond Rehash (o4b)
+        # stays with Quincy, along with c5 and c7.
         self.assertEqual(by_name["Jeff Salas"], 1)
-        # The non-Diamond Rehash sale (o4b, Quincy) stays out.
-        self.assertEqual(by_name["Quincy Sermons"], 2)
+        self.assertEqual(by_name["Quincy Sermons"], 3)
 
     def test_case5_duplicate_contact_is_counted_once(self):
         by_name = _sales_by_name(_payload(five_case_db(), 10))
-        self.assertEqual(by_name["Quincy Sermons"], 2)  # c5 once, not twice
+        self.assertEqual(by_name["Quincy Sermons"], 3)  # c5 once, not twice; plus c4b and c7
 
     def test_totals_equal_owner_rows_and_pie_is_unchanged(self):
         payload = _payload(five_case_db(), 10)
         self.assertEqual(payload["sales_basis"], "sold_date")
-        self.assertEqual(payload["totals"]["sales"], 5)  # Rueben 2 + Jeff 1 + Quincy 2
+        self.assertEqual(payload["totals"]["sales"], 6)  # Rueben 2 + Jeff 1 + Quincy 3
         self.assertEqual(payload["totals"]["sales"], sum(r["sales"] for r in payload["rows"]))
         # Pie is still the appointment-date outcome list (Oct appointments with a disposition).
         self.assertEqual(payload["totals"]["completed"], 8)
@@ -394,7 +402,7 @@ class SoldDateSalesFixtureTests(unittest.TestCase):
             db = five_case_db()
             dash = sales_mod.compute_sales(
                 db, sales_mod.SalesMetricContract(), year=2026, month=month,
-                tz="America/New_York", exclude_sweeper_rehash=True,
+                tz="America/New_York",
             )
             dash_by_owner = dash["breakdowns"]["sales_by_owner"]
             payload = _payload(db, month)

@@ -12,10 +12,11 @@ Purpose:
 Canonical metric alignment:
 - Completed appointment outcomes / Opps Ran / Demos use appointmentOccurredAt windows.
 - Summary Sales (KPI, Owner Performance, totals) use the locked Sales Dashboard contract:
-  metrics.sales.compute_sales with exclude_sweeper_rehash=True. Contact Sold Date
-  P9oBjgbZjJdeE0OkBj9T compared as a date only, one count per distinct contactId,
-  Sold + Sale Cancelled stage ids, credited to the opportunity's assignedTo. A Diamond
-  sweeper sale is credited to the owner (#139). (Evan, 2026-11-11, ticket 86bd1yacq.)
+  metrics.sales.compute_sales. Contact Sold Date P9oBjgbZjJdeE0OkBj9T compared as a
+  date only, one count per distinct contactId, Sold + Sale Cancelled stage ids,
+  credited to the opportunity's assignedTo. Per-rep sales count every sold opp for
+  its owner, including Sweeper/Rehash sales (Evan, 2026-12-08), matching the Sales
+  Dashboard owner table. (Sold Date contract: Evan, 2026-11-11, ticket 86bd1yacq.)
 - Close Rate and Opp2Prelim divide Sold Date sales by appointment-date Opps Ran / Demos,
   so they mix two bases.
 - Two-Touch stays on Sold Date windows.
@@ -677,9 +678,10 @@ def sold_date_sales_by_owner(
     """Sales per opp owner (assignedTo) on the locked Sales Dashboard contract.
 
     Reuses metrics.sales.compute_sales exactly as the Sales Dashboard owner table
-    does (exclude_sweeper_rehash=True), so Sold Date is date-only, contacts are
-    distinct and a Diamond sweeper sale stays with the owner. Dedupe runs across
-    all owners before the owner and lead-source filters below.
+    does. Per-rep sales count every sold opp for its owner, including
+    Sweeper/Rehash sales (Evan, 2026-12-08). Sold Date is date-only and contacts
+    are distinct. Dedupe runs across all owners before the owner and lead-source
+    filters below.
     """
     from sales import SalesMetricContract, compute_sales
 
@@ -701,7 +703,6 @@ def sold_date_sales_by_owner(
         tz=str(TZ.key),
         start=start_local.date().isoformat(),
         end=(end_local - timedelta(days=1)).date().isoformat(),
-        exclude_sweeper_rehash=True,
         on_sale=on_sale,
     )
     return credited

@@ -57,7 +57,7 @@ if str(METRICS_DIR) not in sys.path:
 from google.cloud import firestore
 from google.oauth2 import service_account
 from dashboard_nav import dashboard_nav_css, render_dashboard_nav
-from missing_disposition_rule import appointment_is_missing, appointment_start_minute
+from missing_disposition_rule import appointment_is_missing, appointment_start_minute, drop_ghl_deleted_rows
 from pipeline_scope import is_non_funnel_pipeline
 
 
@@ -745,6 +745,11 @@ class handler(BaseHTTPRequestHandler):
                 r for r in rows
                 if appointment_is_missing(r, related_by_contact.get(r.get('contact_id') or '', []))
             ]
+
+            # Drop opportunities that were deleted in GHL but still sit in
+            # Firestore (the sync's prune is off by default). Only a GHL 404
+            # drops a row; a failed check keeps it.
+            rows, _deleted_in_ghl = drop_ghl_deleted_rows(rows)
 
             rows.sort(key=lambda r: r['appt_utc'])
 

@@ -163,3 +163,69 @@ def appointment_is_missing(candidate: Mapping[str, Any], related: list[Mapping[s
         if opportunity_is_dispositioned(opp.get("stage_name"), opp.get("disposition_value")):
             return False
     return True
+
+
+# --- GHL deleted-opportunity check (report side) -------------------------------
+# The GHL -> Firestore sync only removes opportunities that were deleted in GHL
+# when /run is called with prune=1 (off by default), and there is no GHL delete
+# webhook on main. So ghl_opportunities_v2 can keep a deleted opp in
+# "New Appointment" forever. Before listing a row, ask GHL directly.
+
+GHL_API_BASE = "https://services.leadconnectorhq.com"
+GHL_API_VERSION = "2021-07-28"
+
+
+def ghl_opportunity_is_deleted(opp_id: Any, api_key: str | None = None, *, timeout: float = 8.0, opener=None) -> bool:
+    """True only when GHL answers 404 (Opportunity not found) for this opp id.
+
+    Any other outcome (200, auth error, 429, 5xx, network error, missing key)
+    returns False so a live opportunity is never hidden by a failed check.
+    Read-only GET.
+    """
+    import os
+    import urllib.error
+    import urllib.request
+
+    oid = str(opp_id or "").strip()
+    key = (api_key if api_key is not None else os.environ.get("GHL_API_KEY") or "").strip()
+    if not oid or not key:
+        return False
+    req = urllib.request.Request(
+        f"{GHL_API_BASE}/opportunities/{oid}",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Version": GHL_API_VERSION,
+            "Accept": "application/json",
+            "User-Agent": "happy-solar-reporting/missing-dispos",
+        },
+        method="GET",
+    )
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            return int(getattr(resp, "status", 200) or 200) == 404
+    except urllib.error.HTTPError as e:
+        return e.code == 404
+    except Exception:
+        return False
+
+
+def drop_ghl_deleted_rows(rows: list[dict], checker=None) -> tuple[list[dict], list[str]]:
+    """Remove rows whose opportunity GHL reports as deleted.
+
+    Returns (kept_rows, dropped_opportunity_ids). Each distinct opp id is
+    checked once.
+    """
+    check = checker or ghl_opportunity_is_deleted
+    verdict: dict[str, bool] = {}
+    kept: list[dict] = []
+    dropped: list[str] = []
+    for r in rows:
+        oid = str(r.get("opportunity_id") or "").strip()
+        if oid and oid not in verdict:
+            verdict[oid] = bool(check(oid))
+        if oid and verdict[oid]:
+            dropped.append(oid)
+            continue
+        kept.append(r)
+    return kept, dropped

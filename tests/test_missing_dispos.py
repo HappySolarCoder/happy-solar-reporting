@@ -170,3 +170,78 @@ class DuplicateAppointmentTests(unittest.TestCase):
         self.assertIn("demo negotiating", MISSING_SRC)
         self.assertNotIn("No Sit", MISSING_SRC)
         self.assertNotIn(">Sit<", MISSING_SRC)
+
+
+# --- GHL deleted opportunities (CCOS-102) -------------------------------------
+
+import io
+import urllib.error
+
+from missing_disposition_rule import drop_ghl_deleted_rows, ghl_opportunity_is_deleted
+
+
+class _Resp:
+    def __init__(self, status=200):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _opener_returning(status):
+    def opener(req, timeout=None):
+        assert req.get_method() == "GET"
+        if status == 404:
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"{}"))
+        if status >= 400:
+            raise urllib.error.HTTPError(req.full_url, status, "err", {}, io.BytesIO(b"{}"))
+        return _Resp(status)
+    return opener
+
+
+class GhlDeletedCheckTests(unittest.TestCase):
+    def test_404_means_deleted(self):
+        self.assertTrue(ghl_opportunity_is_deleted("S951GU7qTSvqhFtOMjI1", "k", opener=_opener_returning(404)))
+
+    def test_200_means_live(self):
+        self.assertFalse(ghl_opportunity_is_deleted("P999ItkpxOpFwmS09TT6", "k", opener=_opener_returning(200)))
+
+    def test_auth_and_server_errors_keep_row(self):
+        for status in (401, 403, 429, 500, 503):
+            self.assertFalse(ghl_opportunity_is_deleted("x", "k", opener=_opener_returning(status)), status)
+
+    def test_network_error_keeps_row(self):
+        def opener(req, timeout=None):
+            raise urllib.error.URLError("timeout")
+        self.assertFalse(ghl_opportunity_is_deleted("x", "k", opener=opener))
+
+    def test_missing_key_skips_check(self):
+        def opener(req, timeout=None):
+            raise AssertionError("must not call GHL without a key")
+        self.assertFalse(ghl_opportunity_is_deleted("x", "", opener=opener))
+
+    def test_drop_deleted_rows_and_check_once_per_opp(self):
+        calls = []
+
+        def checker(oid):
+            calls.append(oid)
+            return oid == "S951GU7qTSvqhFtOMjI1"
+
+        rows = [
+            {"opportunity_id": "P999ItkpxOpFwmS09TT6"},
+            {"opportunity_id": "S951GU7qTSvqhFtOMjI1"},
+            {"opportunity_id": "S951GU7qTSvqhFtOMjI1"},
+            {"opportunity_id": ""},
+        ]
+        kept, dropped = drop_ghl_deleted_rows(rows, checker=checker)
+        self.assertEqual([r["opportunity_id"] for r in kept], ["P999ItkpxOpFwmS09TT6", ""])
+        self.assertEqual(dropped, ["S951GU7qTSvqhFtOMjI1", "S951GU7qTSvqhFtOMjI1"])
+        self.assertEqual(sorted(calls), ["P999ItkpxOpFwmS09TT6", "S951GU7qTSvqhFtOMjI1"])
+
+    def test_report_applies_deleted_filter_before_render(self):
+        self.assertIn("drop_ghl_deleted_rows", MISSING_SRC)
+        self.assertLess(MISSING_SRC.index("rows, _deleted_in_ghl = drop_ghl_deleted_rows(rows)"),
+                        MISSING_SRC.index("rows_count = 0"))

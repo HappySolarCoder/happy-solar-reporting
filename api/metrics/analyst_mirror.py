@@ -44,7 +44,9 @@ DATASTORE_SCOPE = "https://www.googleapis.com/auth/datastore"
 STATE_COLLECTION = "_mirror_state"
 RUN_DOC_ID = "_run"
 PAGE_SIZE = 500
-OVERLAP = timedelta(minutes=10)
+OVERLAP = timedelta(hours=2)
+BACKFILL_HANDOFF = timedelta(hours=6)
+ID_PAGE_SIZE = 5000
 DEFAULT_DEADLINE_S = 80.0
 PHOENIX = ZoneInfo("America/Phoenix")
 EXPECTED_VALUE_TYPE = {
@@ -221,10 +223,10 @@ def full_backfill_page(col: Any, cursor: str | None) -> list[Any]:
 
 
 def reconcile_id_page(col: Any, cursor: str | None) -> list[Any]:
-    query = col.order_by("__name__").select([])
+    query = col.order_by("__name__").select(["__name__"])
     if cursor:
         query = query.start_after({"__name__": cursor})
-    return list(query.limit(PAGE_SIZE).stream())
+    return list(query.limit(ID_PAGE_SIZE).stream())
 
 
 def sample_watermark_page(col: Any, field: str) -> list[Any]:
@@ -351,14 +353,20 @@ def _monday_column_types(source: Any) -> dict[str, dict[str, str]]:
         if isinstance(columns, dict):
             for column_id, meta in columns.items():
                 if isinstance(meta, dict):
-                    mapping[str(column_id)] = str(meta.get("type") or "").strip().lower()
+                    kind = str(meta.get("type") or "").strip().lower()
+                    if mirror_spec.MONDAY_EXCLUDED_TITLE_RE.search(str(meta.get("title") or "")):
+                        kind = "excluded_identifying"
+                    mapping[str(column_id)] = kind
                 else:
                     mapping[str(column_id)] = str(meta or "").strip().lower()
         elif isinstance(columns, list):
             for meta in columns:
                 if not isinstance(meta, dict):
                     continue
-                mapping[str(meta.get("id") or "")] = str(meta.get("type") or "").strip().lower()
+                kind = str(meta.get("type") or "").strip().lower()
+                if mirror_spec.MONDAY_EXCLUDED_TITLE_RE.search(str(meta.get("title") or "")):
+                    kind = "excluded_identifying"
+                mapping[str(meta.get("id") or "")] = kind
         keys = [str(snap.id)]
         for extra in (data.get("id"), data.get("boardId")):
             if extra is not None:
@@ -405,6 +413,9 @@ def _prepare_write(
     ctx: dict[str, Any],
     output_keys: set[str],
 ) -> tuple[dict[str, Any] | None, int]:
+    if mirror_spec.doc_id_has_pii(name, doc_id):
+        print(f"{name}/pii_doc_id_skipped", flush=True)
+        return None, 1
     projected = mirror_spec.mirror_doc(entry, data, ctx)
     violations = mirror_spec.find_violations(entry, projected)
     if violations:
@@ -547,6 +558,8 @@ def copy_by_id(
         seen = _sample_type(source.collection(name), watermark[0])
         _note_types(result, seen, watermark[1])
     cursor = state.get("backfill_cursor") if resume else None
+    if resume and not cursor and not options.dry_run:
+        state["backfill_started_at"] = datetime.now(timezone.utc).isoformat()
     # backfill_max survives a resume. watermark stays unset until the id walk finishes,
     # so an incremental run cannot skip docs that this backfill has not copied yet.
     max_seen = state.get("backfill_max") if resume else state.get("watermark")
@@ -601,7 +614,8 @@ def copy_by_id(
         state.pop("backfill_max", None)
         state["backfill_done"] = True
         if watermark and max_seen is not None:
-            state["watermark"] = max_seen
+            state["watermark"] = _handoff_watermark(state.get("backfill_started_at"), max_seen, watermark[1])
+        state.pop("backfill_started_at", None)
         state["last_run_at"] = _mirrored_stamp()
         save_state(analyst, name, state)
     if not pages_ok:
@@ -614,6 +628,28 @@ def copy_by_id(
         result["source_count"] = _count_value(source.collection(name))
         result["written"] = 0
     return result
+
+
+def _handoff_watermark(started: Any, max_seen: Any, kind: str) -> Any:
+    """Incremental runs resume from the backfill start (minus a margin), not
+    the newest value seen, so docs edited after an early backfill page are recopied."""
+    if not started:
+        return max_seen
+    try:
+        moment = mirror_spec.parse_iso(started) - BACKFILL_HANDOFF
+        if kind == "iso_string":
+            candidate = mirror_spec.format_iso_like(max_seen, moment)
+        elif kind == "timestamp":
+            candidate = moment
+        elif kind == "epoch_ms":
+            candidate = int(moment.timestamp() * 1000)
+        else:
+            return max_seen
+        if _comparable(candidate, kind) < _comparable(max_seen, kind):
+            return candidate
+    except (TypeError, ValueError):
+        return max_seen
+    return max_seen
 
 
 def _backfill_pending(names: list[str], states: dict[str, dict[str, Any]]) -> list[str]:
@@ -632,11 +668,13 @@ def _backfill_pending(names: list[str], states: dict[str, dict[str, Any]]) -> li
     return sorted(pending, key=rank)
 
 
-def collect_ids(col: Any) -> list[str]:
-    """Key-only id listing. Raises ListingFailed if any page fails."""
+def collect_ids(col: Any, past: Callable[[], bool] | None = None) -> list[str]:
+    """Key-only id listing. Raises ListingFailed if any page fails or time runs out."""
     found: list[str] = []
     cursor: str | None = None
     while True:
+        if past is not None and past():
+            raise ListingFailed("deadline")
         try:
             page = reconcile_id_page(col, cursor)
         except Exception as exc:
@@ -644,7 +682,7 @@ def collect_ids(col: Any) -> list[str]:
         if not page:
             break
         found.extend(str(snap.id) for snap in page)
-        if len(page) < PAGE_SIZE:
+        if len(page) < ID_PAGE_SIZE:
             break
         cursor = str(page[-1].id)
     return found
@@ -656,10 +694,11 @@ def reconcile_collection(
     name: str,
     *,
     dry_run: bool,
+    past: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     try:
-        source_ids = collect_ids(source.collection(name))
-        analyst_ids = collect_ids(analyst.collection(name))
+        source_ids = [i for i in collect_ids(source.collection(name), past) if not mirror_spec.doc_id_has_pii(name, i)]
+        analyst_ids = collect_ids(analyst.collection(name), past)
     except ListingFailed:
         print(f"reconcile_skipped collection={name}", flush=True)
         return {"deleted": 0, "skipped": "partial_listing"}
@@ -791,7 +830,7 @@ def run_mirror(
             entry = mirror_spec.spec_for(name)
             if not reconcile_is_due(str(entry.get("reconcile") or ""), moment, forced=forced):
                 continue
-            outcome = reconcile_collection(source, analyst, name, dry_run=options.dry_run)
+            outcome = reconcile_collection(source, analyst, name, dry_run=options.dry_run, past=past)
             reconcile_results[name] = outcome
             if outcome.get("skipped"):
                 continue

@@ -53,6 +53,11 @@ def handle_request(headers, query: str) -> tuple[int, dict]:
         return 401, {"error": "unauthorized"}
     if not engine.mirror_enabled():
         return 200, {"skipped": "disabled"}
+    # Vercel delivers the OIDC token per request in this header for Python
+    # functions; the engine's subject-token supplier reads VERCEL_OIDC_TOKEN.
+    oidc = headers.get("x-vercel-oidc-token") if hasattr(headers, "get") else None
+    if oidc:
+        os.environ["VERCEL_OIDC_TOKEN"] = str(oidc).strip()
     options = engine.parse_query(query)
     try:
         body = engine.execute(options)

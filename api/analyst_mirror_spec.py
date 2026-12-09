@@ -130,8 +130,38 @@ PII_EXEMPT_FIELDS = frozenset(
         "agentId",
         "agent",
         "by",
+        "stageId",
+        "fromStageId",
+        "toStageId",
+        "lastEventId",
+        "draftId",
+        "projectId",
+        "crossrefProjectId",
+        "eventKey",
+        "boardIds",
+        "project",
+        "settings_str",
+        "responseId",
+        "opportunityId",
+        "uid",
     }
 )
+
+# Doc ids: an email, or a bare/underscore-delimited 10-digit US phone, means
+# the source keyed the document by PII. Those documents are not mirrored.
+DOC_ID_PII_RE = re.compile(r"@|(?:^|[_:])\+?1?\d{10}(?:$|[_:])")
+# Monday item ids are 10-11 digit integers, not phones.
+NUMERIC_ID_COLLECTIONS = frozenset(
+    {"monday_projects_v1", "monday_hold_cancelled_call_tracker_v1", "monday_boards_v1"}
+)
+# Monday columns of an allowed type whose title marks them as identifying.
+MONDAY_EXCLUDED_TITLE_RE = re.compile(r"meter|account|phone|e-?mail|address|zip|ssn|utility", re.I)
+
+
+def doc_id_has_pii(collection: str, doc_id: str) -> bool:
+    if collection in NUMERIC_ID_COLLECTIONS:
+        return bool(EMAIL_RE.search(str(doc_id)))
+    return bool(DOC_ID_PII_RE.search(str(doc_id)))
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 PHONE_RE = re.compile(r"(?<!\d)(\+?1[-. ]?)?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?!\d)")
@@ -375,6 +405,8 @@ def _column_type(column: Any, types_for_board: dict[str, str]) -> tuple[str, str
         return "", ""
     column_id = str(column.get("id") or column.get("columnId") or "")
     own = str(column.get("type") or "").strip().lower()
+    if str(types_for_board.get(column_id) or "") == "excluded_identifying":
+        return "excluded_identifying", column_id
     if own:
         return own, column_id
     return str(types_for_board.get(column_id) or "").strip().lower(), column_id
@@ -469,12 +501,37 @@ def transform_raydar_lead(original: dict[str, Any], projected: dict[str, Any], c
     return projected
 
 
+def clean_monday_text(text: Any) -> Any:
+    """People columns can carry staff emails; a mistyped number column can hold a phone.
+    Emails are removed from the text and a phone-shaped value is blanked."""
+    if not isinstance(text, str):
+        return text
+    cleaned = EMAIL_RE.sub("", text)
+    cleaned = re.sub(r"\s*,\s*(,\s*)+", ", ", cleaned).strip(" ,")
+    if PHONE_RE.search(cleaned):
+        return None
+    return cleaned
+
+
 def transform_monday_project(original: dict[str, Any], projected: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     types_for_board = _board_types(original, ctx or {})
     if "columnValues" in original or "columnValues" in projected:
-        projected["columnValues"] = filter_column_values(original.get("columnValues"), types_for_board)
+        values = filter_column_values(original.get("columnValues"), types_for_board)
+        items = values.values() if isinstance(values, dict) else values
+        for column in items:
+            if isinstance(column, dict) and "text" in column:
+                column["text"] = clean_monday_text(column.get("text"))
+        projected["columnValues"] = values
     if "columnText" in original or "columnText" in projected:
-        projected["columnText"] = filter_column_text(original.get("columnText"), types_for_board)
+        texts = filter_column_text(original.get("columnText"), types_for_board)
+        projected["columnText"] = {key: clean_monday_text(value) for key, value in texts.items()}
+    creator = projected.get("creator")
+    if isinstance(creator, dict):
+        projected["creator"] = {
+            key: clean_monday_text(value) if key == "name" else value
+            for key, value in creator.items()
+            if not sensitive_key(str(key))
+        }
     return projected
 
 
@@ -486,6 +543,29 @@ def transform_named_fill(original: dict[str, Any], projected: dict[str, Any], ct
     projected["has_fbclid"] = bool(parts["has_fbclid"])
     projected["has_gclid"] = bool(parts["has_gclid"])
     projected.pop("landingPage", None)
+    return projected
+
+
+def transform_enerflo_sync(original: dict[str, Any], projected: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Drop the homeowner match evidence (name, address, phone) from result."""
+    result = projected.get("result")
+    if isinstance(result, dict):
+        projected["result"] = {
+            key: value for key, value in result.items() if not str(key).startswith("matched") or key == "matchScore"
+        }
+    return projected
+
+
+def transform_web_funnel_daily(original: dict[str, Any], projected: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Drop test-traffic identifiers (test addresses, test emails/phones)."""
+    for parent in ("filters", "dropped"):
+        block = projected.get(parent)
+        if isinstance(block, dict):
+            projected[parent] = {
+                key: value
+                for key, value in block.items()
+                if not str(key).startswith("test_address") and str(key) != "test_traffic"
+            }
     return projected
 
 
@@ -533,7 +613,8 @@ def mirror_doc(entry: dict[str, Any], original: dict[str, Any], ctx: dict[str, A
 
 def _walk_values(value: Any, path: str, found: list[str]) -> None:
     if isinstance(value, str):
-        field = path.rsplit(".", 1)[-1] if path else ""
+        parts = [part for part in path.split(".") if part and not part.isdigit()] if path else []
+        field = parts[-1] if parts else ""
         if EMAIL_RE.search(value):
             found.append(path or field or "value")
             return
@@ -913,7 +994,7 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
         keep=("total", "open", "closed", "cancelled", "checkedAt", "updatedAt"),
         drop=("projects", "changes", "snapshot"),
     ),
-    "enerflo_project_sync_v1": _spec(CLASS_SAFE),
+    "enerflo_project_sync_v1": _spec(CLASS_MIRROR, transform=transform_enerflo_sync),
     "enerflo_webhook_events_v1": _spec(CLASS_BLOCK),
     "leads": _spec(
         CLASS_MIRROR,
@@ -947,7 +1028,7 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
         ),
         drop=("payloadJson", "phoneKey", "emailKey", "dueKey", "emailSentAt", "notifyAfter"),
     ),
-    "web_funnel_daily_v1": _spec(CLASS_SAFE),
+    "web_funnel_daily_v1": _spec(CLASS_MIRROR, transform=transform_web_funnel_daily),
     "fb_quick_form_processed_v1": _spec(CLASS_SAFE),
     "goals_monthly_v1": _spec(CLASS_SAFE),
     "buffalo_overrides_monthly": _spec(CLASS_SAFE),
@@ -967,6 +1048,265 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
 
 for _name in NEW_SAFE:
     COLLECTIONS[_name] = _spec(CLASS_SAFE)
+
+# Drop-style MIRROR collections are closed to their 2026-12-09 field inventory.
+# A field added at the source later is dropped until someone adds it here.
+FROZEN_KEEP: dict[str, tuple[str, ...]] = {
+    "ghl_opportunities_v2": (
+        "appointmentCycle",
+        "appointmentCycleStartedOn",
+        "appointmentEventId",
+        "appointmentOccurredAt",
+        "appointmentOccurredAtBackfilledAt",
+        "appointmentOccurredAtSource",
+        "appointmentOccurredAtTz",
+        "appointmentScheduledAtCanonical",
+        "appointmentScheduledAtSource",
+        "appointmentStartTime",
+        "assignedTo",
+        "attributions",
+        "contactId",
+        "createdAt",
+        "createdAtBackfillAppliedAt",
+        "createdAtBackfillSourceContactDocId",
+        "createdAtBackfillSourceContactId",
+        "createdAtBackfilledFromContactDateAdded",
+        "customFields",
+        "dispositionDate",
+        "dispositionDateSource",
+        "dispositionSource",
+        "dispositionValue",
+        "effectiveProbability",
+        "followers",
+        "forecastDaysSlipped",
+        "forecastExpectedCloseDate",
+        "forecastOriginalCloseDate",
+        "forecastProbability",
+        "forecastSlippageCount",
+        "id",
+        "indexVersion",
+        "lastStageChangeAt",
+        "lastStatusChangeAt",
+        "locationId",
+        "lostReasonId",
+        "monetaryValue",
+        "pipelineId",
+        "pipelineStageId",
+        "pipelineStageUId",
+        "priorCycleAppointmentOccurredAt",
+        "priorCycleDispositionDate",
+        "priorCycleDispositionValue",
+        "rebookCycleStaleDispo",
+        "selfGenRebookDate",
+        "sort",
+        "source",
+        "stageTime",
+        "status",
+        "syncedAt",
+        "updatedAt",
+    ),
+    "ghl_opportunity_cycles_v1": (
+        "appointmentEventId",
+        "appointmentOccurredAt",
+        "appointmentOccurredAtSource",
+        "appointmentScheduledAtCanonical",
+        "appointmentScheduledAtSource",
+        "appointmentStartTime",
+        "assignedTo",
+        "attributions",
+        "contactId",
+        "createdAt",
+        "customFields",
+        "cycleEndedAt",
+        "cycleEndedByRebookLogId",
+        "cycleEndedOn",
+        "cycleNumber",
+        "cycleOf",
+        "cycleOwnerSource",
+        "cycleSchemaVersion",
+        "cycleStageSource",
+        "dispositionDate",
+        "dispositionDateSource",
+        "dispositionValue",
+        "effectiveProbability",
+        "followers",
+        "forecastProbability",
+        "frozenAt",
+        "id",
+        "indexVersion",
+        "lastStageChangeAt",
+        "lastStatusChangeAt",
+        "locationId",
+        "lostReasonId",
+        "monetaryValue",
+        "pipelineId",
+        "pipelineStageId",
+        "pipelineStageUId",
+        "seenAtReviveAppointmentEventId",
+        "seenAtReviveAppointmentScheduledAtCanonical",
+        "seenAtReviveAppointmentStartTime",
+        "sort",
+        "source",
+        "status",
+        "updatedAt",
+    ),
+    "ghl_call_logs_v1": (
+        "attempt",
+        "connected",
+        "contactId",
+        "conversationId",
+        "direction",
+        "durationSeconds",
+        "locationId",
+        "messageId",
+        "messageType",
+        "noAnswer",
+        "occurredAt",
+        "phoenixDay",
+        "source",
+        "status",
+        "syncedAt",
+        "userId",
+        "userName",
+    ),
+    "raydar_users_v1": (
+        "approvalRequestedAt",
+        "approvalStatus",
+        "approved",
+        "assignedLeadCount",
+        "color",
+        "createdAt",
+        "deleted",
+        "deletedAt",
+        "deletedBy",
+        "dispositionRadiusFeet",
+        "features",
+        "id",
+        "isActive",
+        "isTestAccount",
+        "lastLogin",
+        "name",
+        "raydarDocId",
+        "requestedRole",
+        "role",
+        "status",
+        "syncedAt",
+        "team",
+        "territory",
+        "testData",
+    ),
+    "monday_hold_cancelled_call_tracker_v1": (
+        "attemptCount",
+        "bucket",
+        "createdAt",
+        "crossrefProjectId",
+        "daysInBucket",
+        "dealer",
+        "lastCalledAt",
+        "outcome",
+        "projectId",
+        "salesRep",
+        "source",
+        "updatedAt",
+        "updatedBy",
+    ),
+    "rehash_call_tracker_v1": (
+        "appointmentAt",
+        "attemptCount",
+        "contactId",
+        "lastCalledAt",
+        "opportunityId",
+        "outcome",
+        "pipelineStage",
+        "repName",
+        "setterLastName",
+        "source",
+        "updatedAt",
+        "updatedBy",
+    ),
+    "rehash_call_tracker_events_v1": (
+        "appointmentAt",
+        "attemptCount",
+        "calledAt",
+        "changed",
+        "contactId",
+        "opportunityId",
+        "outcome",
+        "pipelineStage",
+        "previousOutcome",
+        "repName",
+        "setterLastName",
+        "source",
+        "updatedAt",
+        "updatedBy",
+    ),
+    "roster_people_v1": (
+        "display_name",
+        "ghl_setter_last_name",
+        "ghl_user_id",
+        "person_key",
+        "raydar_user_id",
+        "role",
+        "updatedAt",
+    ),
+    "empower_bump_events_v1": (
+        "actedAt",
+        "contactId",
+        "createdAt",
+        "createdAtMs",
+        "deliveryClaimedAtMs",
+        "deliveryResponseStatus",
+        "deliverySource",
+        "deliveryUpdatedAtMs",
+        "draftId",
+        "estimatedTierLabel",
+        "leadId",
+        "opportunityCreated",
+        "opportunityId",
+        "outcome",
+        "repName",
+        "source",
+        "status",
+        "uid",
+    ),
+    "nyhep_empower_stage_events": (
+        "due_date",
+        "ended_at",
+        "enrollment_id",
+        "enrollment_status",
+        "first_seen_at",
+        "first_seen_is_start",
+        "last_seen_at",
+        "on_todo",
+        "owner_side",
+        "program",
+        "project_type",
+        "source_snapshots",
+        "stage",
+        "step_status",
+    ),
+    "leads": (
+        "adder_estimates",
+        "appointment_date_time",
+        "asi",
+        "created_date",
+        "dispo",
+        "finance_type",
+        "id",
+        "ppw_sold",
+        "rep",
+        "scheduling_manager",
+        "setter",
+        "sit_no_sit",
+        "sold_date",
+        "synced_at",
+        "system_size",
+        "team",
+        "updated_date",
+    ),
+}
+for _name, _keep in FROZEN_KEEP.items():
+    COLLECTIONS[_name]["keep"] = _keep
 
 
 def spec_for(name: str) -> dict[str, Any]:

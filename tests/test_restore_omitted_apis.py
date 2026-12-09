@@ -147,7 +147,7 @@ class RestoreDispatchTests(unittest.TestCase):
 
 
 class RestoreConfigTests(unittest.TestCase):
-    def test_rewrite_is_filesystem_fallback_and_cron_is_unchanged(self):
+    def test_rewrite_is_filesystem_fallback_and_crons_are_listed(self):
         rewrites = VERCEL.get("rewrites") or []
         api_rewrite = next(item for item in rewrites if item.get("source") == "/api/:path*")
         self.assertEqual(api_rewrite["destination"], "/api?hs=:path*")
@@ -155,9 +155,16 @@ class RestoreConfigTests(unittest.TestCase):
         self.assertEqual(len(private_page), 1)
         self.assertEqual(private_page[0]["destination"], "/api?hs=private/fma_payroll_page")
         crons = VERCEL.get("crons") or []
-        paths = [item.get("path") for item in crons]
-        self.assertIn("/api/warm_cache", paths)
-        self.assertEqual(paths[0], "/api/warm_cache")
+        self.assertEqual(
+            [(item.get("path"), item.get("schedule")) for item in crons],
+            [
+                ("/api/warm_cache", "0 * * * *"),
+                ("/api/meta_ads_warehouse_sync", "30 11 * * *"),
+                ("/api/analyst_mirror", "15 13 * * *"),
+                ("/api/analyst_mirror?collections=ghl_opportunities_v2,ghl_contacts_v2,ghl_opportunity_stage_history_v1,ghl_appointment_events_v2,ghl_call_logs_v1", "5 * * * *"),
+                ("/api/analyst_mirror?collections=raydar_leads_v1,kixie_calls,monday_projects_v1&reconcile=1", "45 13 * * 0"),
+            ],
+        )
         include = ((VERCEL.get("functions") or {}).get("api/index.py") or {}).get(
             "includeFiles"
         )

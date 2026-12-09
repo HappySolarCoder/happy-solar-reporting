@@ -222,7 +222,7 @@ class Query:
     def stream(self):
         if self._filters and self.db.fail_filtered:
             raise RuntimeError("page_failed")
-        if self._select == []:
+        if self._select in ([], ["__name__"]):
             self.db.id_streams += 1
             if self.db.fail_id_stream and self.db.id_streams >= self.db.fail_id_stream:
                 raise RuntimeError("listing_failed")
@@ -254,7 +254,7 @@ class Query:
             rows = rows[: self._limit]
         snaps = []
         for doc_id, data in rows:
-            if self._select == []:
+            if self._select in ([], ["__name__"]):
                 projected = {}
             elif self._select:
                 projected = {key: data[key] for key in self._select if key in data}
@@ -493,12 +493,12 @@ class SpecTests(unittest.TestCase):
         extra["email"] = "person@example.com"
         self.assertIn("email", spec.find_violations(kixie, extra))
 
-    def test_shift_watermark_moves_back_ten_minutes_and_not_backwards(self):
+    def test_shift_watermark_moves_back_two_hours_and_not_backwards(self):
         shifted = engine.shift_watermark("2026-12-09T15:00:00.000Z", "iso_string")
-        self.assertEqual(shifted, "2026-12-09T14:50:00.000Z")
+        self.assertEqual(shifted, "2026-12-09T13:00:00.000Z")
         moment = datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc)
-        self.assertEqual(engine.shift_watermark(moment, "timestamp"), moment - timedelta(minutes=10))
-        self.assertEqual(engine.shift_watermark(1_700_000_000_000, "epoch_ms"), 1_700_000_000_000 - 600_000)
+        self.assertEqual(engine.shift_watermark(moment, "timestamp"), moment - timedelta(hours=2))
+        self.assertEqual(engine.shift_watermark(1_700_000_000_000, "epoch_ms"), 1_700_000_000_000 - 7_200_000)
         current = "2026-12-09T15:00:00.000Z"
         self.assertEqual(engine.pick_newer(current, "2026-12-01T00:00:00.000Z", "iso_string"), current)
 
@@ -557,7 +557,9 @@ class MirrorRunTests(unittest.TestCase):
 
     def test_reconcile_does_not_delete_after_a_partial_listing(self):
         original = engine.PAGE_SIZE
+        original_ids = engine.ID_PAGE_SIZE
         engine.PAGE_SIZE = 2
+        engine.ID_PAGE_SIZE = 2
         try:
             source_docs = {
                 "roster_people_v1": {
@@ -586,6 +588,7 @@ class MirrorRunTests(unittest.TestCase):
             self.assertFalse(any(op[0] == "delete" for batch in analyst.commits for op in batch))
         finally:
             engine.PAGE_SIZE = original
+            engine.ID_PAGE_SIZE = original_ids
 
     def test_reconcile_deletes_analyst_only_ids(self):
         source = DB({"roster_people_v1": {"p1": {"person_key": "p1", "name": "Alex", "email": "a@b.com"}}})
@@ -649,7 +652,9 @@ class MirrorRunTests(unittest.TestCase):
             finished = analyst.docs["_mirror_state"]["ghl_opportunities_v2"]
             self.assertTrue(finished.get("backfill_done"))
             self.assertNotIn("backfill_cursor", finished)
-            self.assertEqual(finished["watermark"], "2026-12-09T18:00:00.000Z")
+            # Handoff is the backfill start minus a margin, never later than the newest value seen.
+            self.assertLessEqual(finished["watermark"], "2026-12-09T18:00:00.000Z")
+            self.assertNotIn("backfill_started_at", finished)
             self.assertEqual(set(analyst.docs["ghl_opportunities_v2"]), {"a", "b", "c"})
         finally:
             engine.PAGE_SIZE = original
@@ -780,14 +785,65 @@ class SourceGuardTests(unittest.TestCase):
         self.assertIn("/api/warm_cache", paths)
         self.assertIn("/api/analyst_mirror", paths)
         daily = next(item for item in crons if item["path"] == "/api/analyst_mirror")
-        self.assertEqual(daily["schedule"], "0 10 * * *")
-        hourly = next(item for item in crons if item["path"].startswith("/api/analyst_mirror?"))
+        self.assertEqual(daily["schedule"], "15 13 * * *")
+        hourly = next(item for item in crons if item["path"].startswith("/api/analyst_mirror?collections=ghl_"))
         self.assertEqual(hourly["schedule"], "5 * * * *")
         self.assertIn("ghl_opportunities_v2", hourly["path"])
         self.assertNotIn("reconcile", hourly["path"])
         function = vercel["functions"]["api/analyst_mirror.py"]
         self.assertGreaterEqual(function["maxDuration"], 90)
         self.assertEqual(function["includeFiles"], "api/**")
+
+
+class QaFixTests(unittest.TestCase):
+    def test_doc_ids_keyed_by_phone_or_email_are_flagged(self):
+        self.assertTrue(spec.doc_id_has_pii("kixie_calls", "+15855550100_1733700000000"))
+        self.assertTrue(spec.doc_id_has_pii("web_funnel_calculator_leads_v1", "phone_5855550100"))
+        self.assertTrue(spec.doc_id_has_pii("leads", "someone@example.com"))
+        self.assertFalse(spec.doc_id_has_pii("ghl_empower_stage_events", "a1b234cd5e6789012345"))
+        self.assertFalse(spec.doc_id_has_pii("raydar_leads_v1", "12a34b56-cd78-9e01-ab23-4567890123c4"))
+        self.assertFalse(spec.doc_id_has_pii("monday_projects_v1", "18123456789"))
+
+    def test_enerflo_sync_drops_match_evidence(self):
+        entry = spec.spec_for("enerflo_project_sync_v1")
+        doc = {"result": {"ok": True, "matchScore": 9, "matchedName": "X Y", "matchedAddress": "1 Main St", "matchedPhone": "5855550100", "opportunityId": "o1"}}
+        out = spec.mirror_doc(entry, doc, {})
+        self.assertEqual(set(out["result"]), {"ok", "matchScore", "opportunityId"})
+        self.assertEqual(spec.find_violations(entry, out), [])
+
+    def test_web_funnel_daily_drops_test_identifiers(self):
+        entry = spec.spec_for("web_funnel_daily_v1")
+        doc = {"filters": {"test_address": "1 Main St", "test_address_grain": "x", "test_traffic": ["a@b.co"], "hosts": ["h"]}, "dropped": {"test_address": 2, "bots": 1}, "visits": 3}
+        out = spec.mirror_doc(entry, doc, {})
+        self.assertEqual(out["filters"], {"hosts": ["h"]})
+        self.assertEqual(out["dropped"], {"bots": 1})
+        self.assertEqual(out["visits"], 3)
+
+    def test_frozen_keep_lists_drop_unknown_new_fields(self):
+        for name in spec.FROZEN_KEEP:
+            entry = spec.spec_for(name)
+            self.assertIsNotNone(entry["keep"], name)
+            self.assertTrue(spec.dropped_key(entry, "customerName"), name)
+            self.assertTrue(spec.dropped_key(entry, "address"), name)
+
+    def test_numeric_ids_inside_lists_are_not_phone_hits(self):
+        entry = spec.spec_for("ghl_opportunities_v2")
+        doc = {"stageTime": {"stages": [{"stageId": "1234567890"}]}}
+        self.assertEqual(spec.find_violations(entry, doc), [])
+        self.assertEqual(spec.find_violations(spec.spec_for("goals_monthly_v1"), {"x": ["585-555-0100"]}), ["x.0"])
+
+    def test_monday_identifying_titles_are_excluded(self):
+        self.assertTrue(spec.MONDAY_EXCLUDED_TITLE_RE.search("Meter Number 1"))
+        self.assertFalse(spec.MONDAY_EXCLUDED_TITLE_RE.search("S-Rep"))
+
+    def test_monday_text_drops_staff_emails_and_phone_shaped_numbers(self):
+        self.assertEqual(spec.clean_monday_text("Pat Rep, pat@example.com"), "Pat Rep")
+        self.assertIsNone(spec.clean_monday_text("5855550100"))
+        self.assertEqual(spec.clean_monday_text("42"), "42")
+
+    def test_reconcile_listing_stops_at_deadline(self):
+        with self.assertRaises(engine.ListingFailed):
+            engine.collect_ids(object(), lambda: True)
 
 
 if __name__ == "__main__":

@@ -208,7 +208,7 @@ class FunnelHandlerShapeTests(unittest.TestCase):
 
         inst = cls.__new__(cls)
         inst.path = url
-        inst.headers = {"Authorization": "Bearer " + os.environ.get("CRON_SECRET", "")}
+        inst.headers = {"Authorization": "Bearer test-cron-secret"}
         inst.wfile = _W()
         inst.send_response = lambda code: captured.__setitem__("code", code)
         inst.send_header = lambda key, value: captured.setdefault("headers", {}).__setitem__(
@@ -261,7 +261,7 @@ class FunnelHandlerShapeTests(unittest.TestCase):
         self.assertNotIn("contacts", body)
 
         rmod = index._load_api_module(API / "web_funnel_rollup.py")
-        with patch.object(rmod.metric, "get_db", return_value=object()), patch.object(
+        with patch.dict(os.environ, {"CRON_SECRET": "test-cron-secret"}), patch.object(rmod.metric, "get_db", return_value=object()), patch.object(
             rmod.metric, "rollup_day", return_value=rollup
         ):
             captured, body = self._invoke_get(

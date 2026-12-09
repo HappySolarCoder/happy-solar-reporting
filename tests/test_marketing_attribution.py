@@ -154,5 +154,16 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(merged["meta_campaign_id"], "120")
 
 
+    def test_later_meta_repeat_with_other_campaign_keeps_first_lead_campaign(self):
+        old = {"contactId": "M2", "lead_kind": "quick_form", "first_lead_at": datetime(2026, 12, 1, 15, tzinfo=timezone.utc),
+               "lead_date_et": "2026-12-01", "channel": "paid_meta", "meta_campaign_id": "120", "utm_source": "facebook"}
+        fills = [("g", {"date": "2026-12-06", "received_at": "2026-12-06T15:00:00Z", "ghlContactId": "M2",
+                        "landingPage": "/e?fbclid=1&utm_id=999&utm_source=facebook&utm_medium=paid_social"})]
+        docs, _ = attr.build_docs([], fills, {}, {}, NOW)
+        merged = attr.merge_with_existing(docs, {"M2": old})[0]
+        self.assertEqual(merged["channel"], "paid_meta")
+        self.assertEqual(merged["meta_campaign_id"], "120")
+
+
 if __name__ == "__main__":
     unittest.main()

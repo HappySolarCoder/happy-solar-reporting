@@ -398,10 +398,16 @@ def merge_with_existing(docs: list[dict[str, Any]], existing: dict[str, dict[str
             merged["channel"] = min((old_ch, new_ch), key=lambda c: rank.get(c, 9))
         merged["channel_reasons"] = list(dict.fromkeys(list(old.get("channel_reasons") or []) + list(doc.get("channel_reasons") or [])))
         merged["source_refs"] = sorted(set(list(old.get("source_refs") or []) + list(doc.get("source_refs") or [])))
-        for key in ("meta_campaign_id", "meta_adset_id", "meta_ad_id", "opportunityId",
-                    "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "utm_id", "landing_path"):
-            if merged.get(key) in (None, "") and old.get(key) not in (None, ""):
+        detail_keys = ("meta_campaign_id", "meta_adset_id", "meta_ad_id", "opportunityId",
+                       "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "utm_id", "landing_path")
+        if old_is_earlier and merged.get("channel") == old_ch:
+            # Details follow the first lead whose channel was kept.
+            for key in detail_keys:
                 merged[key] = old.get(key)
+        else:
+            for key in detail_keys:
+                if merged.get(key) in (None, "") and old.get(key) not in (None, ""):
+                    merged[key] = old.get(key)
         if old_is_earlier and old.get("opportunityId"):
             merged["opportunityId"] = old.get("opportunityId")
         if merged.get("channel") != "paid_meta":

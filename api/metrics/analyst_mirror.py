@@ -212,7 +212,11 @@ def _field_filter(field: str, op: str, value: Any) -> Any:
     return FieldFilter(field, op, value)
 
 
-def read_incremental_page(col: Any, field: str, bound: Any, cursor: Any) -> list[Any]:
+def read_incremental_page(
+    col: Any, field: str, bound: Any, cursor: Any
+) -> list[Any]:
+    # An inequality only matches values of the bound's own type, so a
+    # mixed-type field needs one query per stored type.
     query = col.where(filter=_field_filter(field, ">=", bound)).order_by(field).order_by("__name__")
     if cursor is not None:
         query = query.start_after(cursor)
@@ -435,6 +439,117 @@ def _pii_output_keys(keys: set[str]) -> list[str]:
     return sorted(key for key in keys if key != "_mirrored_at" and mirror_spec.sensitive_key(key))
 
 
+
+def _wm_parse(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return mirror_spec.coerce_datetime(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _wm_pick(current: Any, candidate: Any) -> Any:
+    """Latest watermark across ISO strings and Timestamps."""
+    if candidate is None:
+        return current
+    if current is None:
+        return candidate
+    a, b = _wm_parse(current), _wm_parse(candidate)
+    if a is None or b is None:
+        return current
+    return candidate if b > a else current
+
+
+def _iso(value: Any) -> str | None:
+    parsed = _wm_parse(value)
+    if parsed is None:
+        return None
+    return mirror_spec.format_iso_like(value if isinstance(value, str) else "+00:00", parsed)
+
+
+def _wm_stream(source: Any, analyst: Any, name: str, entry: dict[str, Any], state: dict[str, Any],
+               ctx: dict[str, Any], options: RunOptions, past: Callable[[], bool]) -> dict[str, Any]:
+    """Incremental copy for a watermark field that mixes ISO strings and Timestamps.
+
+    Firestore inequalities only match values of the bound's own type, so one
+    bounded query runs per stored type. Both streams restart from the stored
+    watermark each run. The watermark only advances when both streams finish
+    inside the time budget; otherwise it is kept so the next run rereads.
+    """
+    result = _empty_result(entry)
+    result["watermark_type_ok"] = True
+    result["sample_value_type"] = "mixed"
+    field = entry["watermark"][0]
+    previous = state.get("watermark")
+    if previous is None:
+        result["needs_backfill"] = True
+        return result
+    try:
+        bound_iso = shift_watermark(_iso(previous), "iso_string")
+        bound_ts = mirror_spec.parse_iso(bound_iso)
+    except (TypeError, ValueError):
+        result["note"] = "watermark_type_mismatch"
+        result["watermark_type_ok"] = False
+        return result
+    max_seen = previous
+    output_keys: set[str] = set()
+    finished_streams = 0
+    failed = False
+    for bound in (bound_iso, bound_ts):
+        col = source.collection(name)
+        cursor = None
+        while True:
+            if past():
+                break
+            try:
+                page = read_incremental_page(col, field, bound, cursor)
+            except Exception:
+                print(f"page_failed collection={name}", flush=True)
+                failed = True
+                break
+            if not page:
+                finished_streams += 1
+                break
+            batch: list[tuple[str, dict[str, Any]]] = []
+            for snap in page:
+                data = snap.to_dict() or {}
+                result["read"] += 1
+                max_seen = _wm_pick(max_seen, data.get(field))
+                projected, skipped = _prepare_write(entry, name, snap.id, data, ctx, output_keys)
+                result["skipped_pii"] += skipped
+                if projected is not None:
+                    batch.append((snap.id, projected))
+            if batch and not options.dry_run:
+                try:
+                    commit_analyst_writes(analyst, name, batch)
+                except Exception:
+                    print(f"page_failed collection={name}", flush=True)
+                    failed = True
+                    break
+            result["written"] += len(batch)
+            cursor = page[-1]
+            if len(page) < PAGE_SIZE:
+                finished_streams += 1
+                break
+        if failed:
+            break
+    if failed:
+        result["page_failed"] = True
+    elif finished_streams == 2 and not options.dry_run:
+        state["watermark"] = _iso(_wm_pick(previous, max_seen)) or previous
+        state["last_run_at"] = _mirrored_stamp()
+        save_state(analyst, name, state)
+    else:
+        result["stopped_early"] = True
+    if options.dry_run:
+        result["output_keys"] = sorted(output_keys)
+        result["pii_output_keys"] = _pii_output_keys(output_keys)
+        result["written"] = 0
+    return result
+
+
+
 def copy_incremental(
     source: Any,
     analyst: Any,
@@ -446,7 +561,9 @@ def copy_incremental(
     past: Callable[[], bool],
 ) -> dict[str, Any]:
     result = _empty_result(entry)
-    field, kind = entry["watermark"]
+    field, kind = entry["watermark"][0], entry["watermark"][1]
+    if len(entry["watermark"]) > 2:
+        return _wm_stream(source, analyst, name, entry, state, ctx, options, past)
     seen = _sample_type(source.collection(name), field)
     _note_types(result, seen, kind)
     previous = state.get("watermark")
@@ -585,7 +702,10 @@ def copy_by_id(
             data = snap.to_dict() or {}
             result["read"] += 1
             if watermark:
-                max_seen = pick_newer(max_seen, data.get(watermark[0]), watermark[1])
+                if len(watermark) > 2:
+                    max_seen = _wm_pick(max_seen, data.get(watermark[0]))
+                else:
+                    max_seen = pick_newer(max_seen, data.get(watermark[0]), watermark[1])
             projected, skipped = _prepare_write(entry, name, snap.id, data, ctx, output_keys)
             result["skipped_pii"] += skipped
             if projected is not None:
@@ -618,7 +738,10 @@ def copy_by_id(
         state.pop("backfill_max", None)
         state["backfill_done"] = True
         if watermark and max_seen is not None:
-            state["watermark"] = _handoff_watermark(state.get("backfill_started_at"), max_seen, watermark[1])
+            if len(watermark) > 2:
+                state["watermark"] = _handoff_watermark(state.get("backfill_started_at"), _iso(max_seen), "iso_string")
+            else:
+                state["watermark"] = _handoff_watermark(state.get("backfill_started_at"), max_seen, watermark[1])
         state.pop("backfill_started_at", None)
         state["last_run_at"] = _mirrored_stamp()
         save_state(analyst, name, state)

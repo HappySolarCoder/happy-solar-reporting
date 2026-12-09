@@ -203,6 +203,67 @@ def label_lead_and_ga4_counts(doc: dict[str, Any], ga4_raw: dict[str, Any] | Non
     return doc
 
 
+NAMED_FILLS_RANGE_LIMIT = 2000
+
+
+def live_named_fill_counts_by_day(
+    db: Any, start_ymd: str, end_ymd: str
+) -> tuple[dict[str, int], bool]:
+    """Live (non-test) web_funnel_named_fills_v1 count per NY date in [start, end].
+
+    One bounded range query on the date field. Returns (counts, ok). ok=False when
+    the read failed or hit the limit, so callers keep the lead count null instead
+    of showing a wrong number. Days with no fills are absent from counts (= 0).
+    """
+    if db is None or not start_ymd or not end_ymd:
+        return {}, False
+    try:
+        col = db.collection(NAMED_FILLS_COLLECTION)
+        try:
+            from google.cloud.firestore_v1.base_query import FieldFilter
+
+            query = col.where(filter=FieldFilter("date", ">=", start_ymd))
+            query = query.where(filter=FieldFilter("date", "<=", end_ymd))
+        except Exception:
+            query = col.where("date", ">=", start_ymd).where("date", "<=", end_ymd)
+        if hasattr(query, "limit"):
+            query = query.limit(NAMED_FILLS_RANGE_LIMIT)
+        snaps = list(query.stream())
+    except Exception:
+        return {}, False
+    if len(snaps) >= NAMED_FILLS_RANGE_LIMIT:
+        return {}, False
+    counts: dict[str, int] = {}
+    for snap in snaps:
+        data = snap.to_dict() if hasattr(snap, "to_dict") else None
+        if not isinstance(data, dict) or not data:
+            continue
+        day = str(data.get("date") or "")[:10]
+        if not day:
+            continue
+        counts.setdefault(day, 0)
+        if not fill_is_test(data):
+            counts[day] += 1
+    return counts, True
+
+
+def leads_for_day(
+    doc: dict[str, Any] | None, day: str, fallback_counts: dict[str, int] | None, fallback_ok: bool
+) -> tuple[int | None, str]:
+    """Lead count for one NY day: stored leads_named_fills, else live named fills.
+
+    Never falls back to GA4 forms (completed_forms / estimate_submit).
+    """
+    if isinstance(doc, dict) and doc.get("leads_named_fills") is not None:
+        try:
+            return int(doc.get("leads_named_fills")), "leads_named_fills"
+        except (TypeError, ValueError):
+            pass
+    if not fallback_ok:
+        return None, "named_fills_unavailable"
+    return int((fallback_counts or {}).get(day, 0)), "live_named_fills_fallback"
+
+
 def install(module):
     if getattr(module, "_hawkstone_installed", False):
         return module

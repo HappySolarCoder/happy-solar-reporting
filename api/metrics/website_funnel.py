@@ -85,6 +85,7 @@ import json
 import os
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
@@ -1074,12 +1075,51 @@ def cumulative_form_ratios(days: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _funnel_patch_module():
+    import importlib.util
+    import sys
+
+    name = "hs_funnel_test_address_for_website_funnel"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent / "funnel_test_address.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def lead_counts_for_docs(
+    db: Any, docs: list[dict[str, Any]], dates: list[str], today: str
+) -> tuple[dict[str, int | None], dict[str, str]]:
+    """Lead count per elapsed NY day: stored leads_named_fills, else live named fills.
+
+    One bounded range query for the days missing the stored field. Never GA4 forms.
+    """
+    patch = _funnel_patch_module()
+    by_date = {compact_str(row.get("date")): row for row in docs if compact_str(row.get("date"))}
+    elapsed = [day for day in dates if day <= today]
+    missing = [day for day in elapsed if (by_date.get(day) or {}).get("leads_named_fills") is None]
+    counts: dict[str, int] = {}
+    ok = not missing
+    if missing and db is not None:
+        counts, ok = patch.live_named_fill_counts_by_day(db, min(missing), max(missing))
+    leads: dict[str, int | None] = {}
+    sources: dict[str, str] = {}
+    for day in elapsed:
+        leads[day], sources[day] = patch.leads_for_day(by_date.get(day), day, counts, ok)
+    return leads, sources
+
+
 def aggregate_daily_docs(
     docs: list[dict[str, Any]],
     *,
     year: int,
     month: int,
     as_of: date | None = None,
+    leads_by_day: dict[str, int | None] | None = None,
+    lead_sources: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     dates = month_dates(year, month)
     present = {compact_str(row.get("date")) for row in docs if compact_str(row.get("date"))}
@@ -1153,8 +1193,16 @@ def aggregate_daily_docs(
         count = int((by_page[group].get("completed_forms") or 0))
         page_share[group] = (count / form_total) if form_total > 0 else None
 
+    lead_values = list((leads_by_day or {}).values())
+    leads_total = _sum_optional(lead_values) if leads_by_day is not None else None
+    for row in days:
+        if leads_by_day is not None and row.get("date") in leads_by_day:
+            row["leads_named_fills"] = leads_by_day.get(row.get("date"))
+    totals["leads_named_fills"] = leads_total
+
     notes = [
-        "A lead is a completed form submit: estimate_submit on the calculator, or wix_form_submit on /contact-me.",
+        "Lead = server-side named fills (web_funnel_named_fills_v1). Older daily docs without "
+        "leads_named_fills count live named fills for that day. GA4 completed forms are a separate GA4 metric.",
         "Scoreboard is sessions → start → completed form.",
         "/contact-me completed submits count as leads in volume and sessions → completed form.",
         "Start → completed form is calculator-only (estimate_submit / estimate_start). contact-me has no start.",
@@ -1182,6 +1230,13 @@ def aggregate_daily_docs(
         )
 
     kpis = {
+        "leads_named_fills": {
+            "name": "Leads (named fills)",
+            "value": leads_total,
+            "goal": None,
+            "goal_label": "baseline pending",
+            "status": "baseline_pending",
+        },
         "completed_form": {
             "name": "Completed form",
             "value": totals["completed_forms"],
@@ -1347,7 +1402,15 @@ def compute_month(db: firestore.Client, *, year: int, month: int, backfill: bool
             filled = []
         if filled:
             docs = read_month_docs(db, year, month)
-    return aggregate_daily_docs(docs, year=year, month=month, as_of=date.fromisoformat(today))
+    leads_by_day, lead_sources = lead_counts_for_docs(db, docs, month_dates(year, month), today)
+    return aggregate_daily_docs(
+        docs,
+        year=year,
+        month=month,
+        as_of=date.fromisoformat(today),
+        leads_by_day=leads_by_day,
+        lead_sources=lead_sources,
+    )
 
 
 def render_html(year: int, month: int, nav_css: str = "", nav_html: str = "") -> str:
@@ -1409,7 +1472,7 @@ __DASHBOARD_NAV_CSS__
     <div class="topbar">
       <div>
         <div class="title">Website Funnel</div>
-        <div class="subtitle">Scoreboard: sessions → start → completed form. A lead is a completed form submit. Calculator contact-complete and /contact-me Submit both count. Sessions → completed form is site-wide. Start → completed form is calculator-only so /contact-me does not distort it. Daily charts use live happyslr hosts only (www + apex + wny). Preview / localhost / yadmada traffic is excluded.</div>
+        <div class="subtitle">Scoreboard: sessions → start → completed form. A lead is a server-side named fill (web_funnel_named_fills_v1); GA4 completed forms are separate. Calculator contact-complete and /contact-me Submit both count. Sessions → completed form is site-wide. Start → completed form is calculator-only so /contact-me does not distort it. Daily charts use live happyslr hosts only (www + apex + wny). Preview / localhost / yadmada traffic is excluded.</div>
         <div class="accentline"></div>
 __DASHBOARD_NAV_HTML__
       </div>
@@ -1425,7 +1488,13 @@ __DASHBOARD_NAV_HTML__
 
       <div class="section-label">Primary — sessions → start → completed form</div>
       <div class="card span-3">
-        <div class="card-title">Completed form</div>
+        <div class="card-title">Leads (named fills)</div>
+        <div class="kpi" id="kpiLeads">—</div>
+        <div class="goal">Server-side web_funnel_named_fills_v1. Tests excluded.</div>
+        <div class="meta">Lead count. Older days without leads_named_fills count live named fills directly. Never GA4.</div>
+      </div>
+      <div class="card span-3">
+        <div class="card-title">Completed form (GA4)</div>
         <div class="kpi" id="kpiForms">—</div>
         <div class="goal">Volume goal: baseline pending</div>
         <div class="meta">Calculator + /contact-me completed forms. 14-day baseline pending.</div>
@@ -1607,6 +1676,7 @@ async function load() {
   var secondary = data.secondary || {};
   var share = ((k.page_contribution || {}).value) || {};
   paintKpi('kpiForms', num((k.completed_form || {}).value), 'baseline_pending');
+  paintKpi('kpiLeads', num((k.leads_named_fills || {}).value), 'baseline_pending');
   paintKpi('kpiSessionForm', pct((k.sessions_to_completed_form || {}).value), (k.sessions_to_completed_form || {}).status);
   setStatus(document.getElementById('kpiSessionFormStatus'), (k.sessions_to_completed_form || {}).status, 'Goal 2% · completed form / sessions');
   paintKpi('kpiStartForm', pct((k.start_to_completed_form || {}).value), (k.start_to_completed_form || {}).status);

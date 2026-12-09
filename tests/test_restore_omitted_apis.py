@@ -165,6 +165,7 @@ class RestoreConfigTests(unittest.TestCase):
                 ("/api/analyst_mirror?collections=ghl_opportunities_v2,ghl_contacts_v2,ghl_opportunity_stage_history_v1,ghl_appointment_events_v2,ghl_call_logs_v1", "5 * * * *"),
                 ("/api/analyst_mirror?collections=raydar_leads_v1,kixie_calls,monday_projects_v1&reconcile=1", "45 13 * * 0"),
                 ("/api/web_funnel_rollup", "15 13 * * *"),
+                ("/api/marketing_attribution_sync", "45 11 * * *"),
             ],
         )
         include = ((VERCEL.get("functions") or {}).get("api/index.py") or {}).get(

@@ -886,8 +886,6 @@ NEW_SAFE = (
     "meta_ads_entities_v1",
     "meta_ads_sync_v1",
     "indeed_spend_daily_v1",
-    "marketing_lead_attribution_v1",
-    "marketing_attribution_sync_v1",
     "recruiting_applications_v1",
     "recruiting_candidates_v1",
     "recruiting_jobs_v1",
@@ -1080,6 +1078,19 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
 
 for _name in NEW_SAFE:
     COLLECTIONS[_name] = _spec(CLASS_SAFE)
+MARKETING_ATTRIBUTION_KEEP = (
+    "contactId", "lead_kind", "first_lead_at", "lead_date_et", "channel", "channel_reasons",
+    "meta_campaign_id", "meta_adset_id", "meta_ad_id",
+    "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "utm_id",
+    "has_fbclid", "has_gclid", "landing_path", "source_refs", "opportunityId", "synced_at",
+)
+MARKETING_ATTRIBUTION_SYNC_KEEP = ("last_run_at", "window_since", "docs_written", "error")
+
+COLLECTIONS["marketing_lead_attribution_v1"] = _spec(CLASS_MIRROR, keep=MARKETING_ATTRIBUTION_KEEP)
+COLLECTIONS["marketing_attribution_sync_v1"] = _spec(CLASS_MIRROR, keep=MARKETING_ATTRIBUTION_SYNC_KEEP)
+
+# marketing_lead_attribution_v1: closed keep list = the brief's field table. Anything
+# else (e.g. an accidental name/email) is dropped before it reaches the analyst DB.
 
 # Drop-style MIRROR collections are closed to their 2026-12-09 field inventory.
 # A field added at the source later is dropped until someone adds it here.

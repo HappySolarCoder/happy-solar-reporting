@@ -73,6 +73,10 @@
     {
       "path": "/api/web_funnel_rollup",
       "schedule": "15 13 * * *"
+    },
+    {
+      "path": "/api/marketing_attribution_sync",
+      "schedule": "45 11 * * *"
     }
   ]
 }

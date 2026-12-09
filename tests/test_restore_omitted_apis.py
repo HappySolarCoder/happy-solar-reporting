@@ -8,6 +8,7 @@ import importlib.util
 import json
 import sys
 import unittest
+import os
 from pathlib import Path
 from io import BytesIO
 from unittest.mock import MagicMock, patch
@@ -163,6 +164,7 @@ class RestoreConfigTests(unittest.TestCase):
                 ("/api/analyst_mirror", "15 13 * * *"),
                 ("/api/analyst_mirror?collections=ghl_opportunities_v2,ghl_contacts_v2,ghl_opportunity_stage_history_v1,ghl_appointment_events_v2,ghl_call_logs_v1", "5 * * * *"),
                 ("/api/analyst_mirror?collections=raydar_leads_v1,kixie_calls,monday_projects_v1&reconcile=1", "45 13 * * 0"),
+                ("/api/web_funnel_rollup", "15 13 * * *"),
             ],
         )
         include = ((VERCEL.get("functions") or {}).get("api/index.py") or {}).get(
@@ -172,7 +174,8 @@ class RestoreConfigTests(unittest.TestCase):
         # These names stay off rewrites and crons. Function maxDuration entries
         # are allowed so the slow dashboards are not killed at the default limit.
         routed = json.dumps({"rewrites": VERCEL.get("rewrites"), "crons": VERCEL.get("crons")})
-        self.assertNotIn("web_funnel", routed)
+        # web_funnel_rollup is scheduled daily (13:15 UTC); it must stay off rewrites.
+        self.assertNotIn("web_funnel", json.dumps(VERCEL.get("rewrites")))
         self.assertNotIn("website_funnel", routed)
         self.assertNotIn("website_funnel_yesterday", routed)
         self.assertNotIn("inbound_cac", routed)
@@ -205,6 +208,7 @@ class FunnelHandlerShapeTests(unittest.TestCase):
 
         inst = cls.__new__(cls)
         inst.path = url
+        inst.headers = {"Authorization": "Bearer test-cron-secret"}
         inst.wfile = _W()
         inst.send_response = lambda code: captured.__setitem__("code", code)
         inst.send_header = lambda key, value: captured.setdefault("headers", {}).__setitem__(
@@ -257,7 +261,7 @@ class FunnelHandlerShapeTests(unittest.TestCase):
         self.assertNotIn("contacts", body)
 
         rmod = index._load_api_module(API / "web_funnel_rollup.py")
-        with patch.object(rmod.metric, "get_db", return_value=object()), patch.object(
+        with patch.dict(os.environ, {"CRON_SECRET": "test-cron-secret"}), patch.object(rmod.metric, "get_db", return_value=object()), patch.object(
             rmod.metric, "rollup_day", return_value=rollup
         ):
             captured, body = self._invoke_get(

@@ -533,10 +533,11 @@ class WebsiteFunnelLogicTests(unittest.TestCase):
         self.assertEqual(captured["by_page"]["contact_me"]["completed_forms"], 1)
         self.assertNotIn("ghl_leads", captured)
 
-    def test_rollup_endpoint_exists_and_is_not_cronned(self):
+    def test_rollup_endpoint_exists_and_is_cronned_daily(self):
         self.assertIn("rollup_day", ROLLUP_SRC)
+        crons = json.loads((ROOT / "vercel.json").read_text()).get("crons") or []
+        self.assertIn({"path": "/api/web_funnel_rollup", "schedule": "15 13 * * *"}, crons)
         vercel = (ROOT / "vercel.json").read_text()
-        self.assertNotIn("web_funnel", vercel)
         self.assertNotIn("website_funnel", vercel)
         self.assertNotIn("website_funnel_yesterday", vercel)
 

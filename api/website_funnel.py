@@ -19,6 +19,8 @@ Do not auto-rollup on dashboard open.
 from __future__ import annotations
 
 import importlib.util
+import os
+import hmac
 import json
 import sys
 from datetime import datetime
@@ -62,6 +64,20 @@ def render_html(year: int, month: int) -> str:
     )
 
 
+
+def _cron_authorized(headers) -> bool:
+    """Same check as /api/web_funnel_rollup: Bearer $CRON_SECRET."""
+    secret = os.environ.get("CRON_SECRET") or ""
+    getter = getattr(headers, "get", None)
+    if not secret or getter is None:
+        return False
+    raw = str(getter("Authorization") or getter("authorization") or "")
+    if not raw.lower().startswith("bearer "):
+        return False
+    presented = raw.split(" ", 1)[1].strip()
+    return bool(presented) and hmac.compare_digest(presented.encode("utf-8"), secret.encode("utf-8"))
+
+
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
@@ -73,6 +89,14 @@ class handler(BaseHTTPRequestHandler):
             month = int(qs.get("month", [str(now.month)])[0])
             date = (qs.get("date", [""])[0] or "").strip() or None
 
+            if do_rollup and not _cron_authorized(self.headers):
+                body = json.dumps({"error": "unauthorized"}).encode("utf-8")
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if do_rollup:
                 db = metric.get_db()
                 rollup = metric.rollup_day(db, date)

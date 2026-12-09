@@ -394,7 +394,11 @@ def score_designer(
         value, source = patch.leads_for_day(doc, day, lead_counts, lead_counts_ok)
         lead_values.append(value)
         lead_sources[day] = source
-    completed = _sum_optional(lead_values) if lead_values else None
+    # Any elapsed day whose lead count is unknown makes the week total null, not low.
+    if lead_values and all(v is not None for v in lead_values):
+        completed = sum(int(v) for v in lead_values)
+    else:
+        completed = None
     sessions = _sum_optional([_as_optional_int((doc or {}).get("sessions")) for doc in present_week_docs])
     starts = _sum_optional([_as_optional_int((doc or {}).get("starts")) for doc in present_week_docs])
     estimate_submit = _sum_optional(
@@ -415,7 +419,7 @@ def score_designer(
         volume_notes = (
             f"{instrumented}/{INSTRUMENTED_DAYS_REQUIRED} instrumented days in last "
             f"{FUNNEL_LOOKBACK_DAYS} NY dates. Volume goal stays baseline pending. "
-            "" + LEAD_DEFINITION + ""
+            + LEAD_DEFINITION
         )
 
     if not present_week_docs:

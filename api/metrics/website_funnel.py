@@ -1194,7 +1194,10 @@ def aggregate_daily_docs(
         page_share[group] = (count / form_total) if form_total > 0 else None
 
     lead_values = list((leads_by_day or {}).values())
-    leads_total = _sum_optional(lead_values) if leads_by_day is not None else None
+    if leads_by_day is not None and lead_values and all(v is not None for v in lead_values):
+        leads_total = sum(int(v) for v in lead_values)
+    else:
+        leads_total = None
     for row in days:
         if leads_by_day is not None and row.get("date") in leads_by_day:
             row["leads_named_fills"] = leads_by_day.get(row.get("date"))
@@ -1204,7 +1207,7 @@ def aggregate_daily_docs(
         "Lead = server-side named fills (web_funnel_named_fills_v1). Older daily docs without "
         "leads_named_fills count live named fills for that day. GA4 completed forms are a separate GA4 metric.",
         "Scoreboard is sessions → start → completed form.",
-        "/contact-me completed submits count as leads in volume and sessions → completed form.",
+        "/contact-me completed submits are GA4 form submits; leads are server-side named fills.",
         "Start → completed form is calculator-only (estimate_submit / estimate_start). contact-me has no start.",
         "Volume goal for completed form is baseline pending until a 14-day baseline exists.",
         "Sessions → start by surface and address/bill drop-off are diagnostic only and are not scored this week.",

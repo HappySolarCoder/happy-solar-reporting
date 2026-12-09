@@ -100,5 +100,23 @@ class LeadFallbackTests(unittest.TestCase):
         self.assertEqual(out["kpis"]["leads_named_fills"]["value"], 2)
 
 
+    def test_week_total_null_when_one_fallback_day_failed(self):
+        docs = [
+            {"date": "2026-12-07", "completed_forms": 4, "sessions": 700, "ga4": "ok", "leads_named_fills": 2},
+            {"date": "2026-12-08", "completed_forms": 6, "sessions": 600, "ga4": "ok"},
+        ]
+        lane = kpi.score_designer(docs, docs, week_dates=["2026-12-07", "2026-12-08"],
+                                  lead_counts={}, lead_counts_ok=False, today="2026-12-09")
+        row = next(r for r in lane["rows"] if r["name"] == "Lead volume (named fills)")
+        self.assertIsNone(row["value"])
+
+    def test_month_total_null_when_one_day_unknown(self):
+        from datetime import date
+        docs = [{"date": "2026-12-07", "ga4": "ok", "sessions": 10, "completed_forms": 4}]
+        out = funnel.aggregate_daily_docs(docs, year=2026, month=12, as_of=date(2026, 12, 9),
+                                          leads_by_day={"2026-12-07": 2, "2026-12-08": None})
+        self.assertIsNone(out["totals"]["leads_named_fills"])
+
+
 if __name__ == "__main__":
     unittest.main()

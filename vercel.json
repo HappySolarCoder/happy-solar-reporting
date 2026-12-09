@@ -18,6 +18,10 @@
     },
     "api/website_traffic.py": {
       "maxDuration": 90
+    },
+    "api/analyst_mirror.py": {
+      "includeFiles": "api/**",
+      "maxDuration": 90
     }
   },
   "rewrites": [
@@ -46,6 +50,14 @@
     {
       "path": "/api/warm_cache",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/analyst_mirror",
+      "schedule": "0 10 * * *"
+    },
+    {
+      "path": "/api/analyst_mirror?collections=ghl_opportunities_v2,ghl_contacts_v2,ghl_opportunity_stage_history_v1,ghl_appointment_events_v2,ghl_call_logs_v1",
+      "schedule": "5 * * * *"
     }
   ]
 }

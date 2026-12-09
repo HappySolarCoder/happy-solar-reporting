@@ -155,8 +155,9 @@ class RestoreConfigTests(unittest.TestCase):
         self.assertEqual(len(private_page), 1)
         self.assertEqual(private_page[0]["destination"], "/api?hs=private/fma_payroll_page")
         crons = VERCEL.get("crons") or []
-        self.assertEqual(len(crons), 1)
-        self.assertEqual(crons[0]["path"], "/api/warm_cache")
+        paths = [item.get("path") for item in crons]
+        self.assertIn("/api/warm_cache", paths)
+        self.assertEqual(paths[0], "/api/warm_cache")
         include = ((VERCEL.get("functions") or {}).get("api/index.py") or {}).get(
             "includeFiles"
         )

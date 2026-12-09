@@ -782,8 +782,9 @@ if added:
         self.assertEqual(slash_rewrite["destination"], "/api?hs=enerflo_installer_page")
         api_rewrite = next(item for item in rewrites if item["source"] == "/api/:path*")
         self.assertEqual(api_rewrite["destination"], "/api?hs=:path*")
-        self.assertEqual(len(vercel["crons"]), 1)
-        self.assertEqual(vercel["crons"][0]["path"], "/api/warm_cache")
+        cron_paths = [item["path"] for item in vercel["crons"]]
+        self.assertIn("/api/warm_cache", cron_paths)
+        self.assertEqual(cron_paths[0], "/api/warm_cache")
         self.assertEqual(vercel["functions"]["api/index.py"]["includeFiles"], "api/**")
 
 

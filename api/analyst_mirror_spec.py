@@ -886,11 +886,6 @@ NEW_SAFE = (
     "meta_ads_entities_v1",
     "meta_ads_sync_v1",
     "indeed_spend_daily_v1",
-    "recruiting_applications_v1",
-    "recruiting_candidates_v1",
-    "recruiting_jobs_v1",
-    "recruiting_pipeline_daily_v1",
-    "recruiting_warehouse_sync_v1",
 )
 
 COLLECTIONS: dict[str, dict[str, Any]] = {
@@ -1088,6 +1083,27 @@ MARKETING_ATTRIBUTION_SYNC_KEEP = ("last_run_at", "window_since", "docs_written"
 
 COLLECTIONS["marketing_lead_attribution_v1"] = _spec(CLASS_MIRROR, keep=MARKETING_ATTRIBUTION_KEEP)
 COLLECTIONS["marketing_attribution_sync_v1"] = _spec(CLASS_MIRROR, keep=MARKETING_ATTRIBUTION_SYNC_KEEP)
+
+# Recruiting export (fma-recruiting-app /api/cron/warehouse-export). The export already writes only
+# these keys; the closed keep lists here are the second lock so a name, email, phone or address
+# added to a warehouse doc by mistake is dropped before it reaches the analyst DB.
+RECRUITING_KEEP: dict[str, tuple[str, ...]] = {
+    "recruiting_applications_v1": (
+        "application_id", "candidate_id", "job_id", "job_title", "market", "source", "applied_at",
+        "created_at", "updated_at", "zoho_candidate_id", "has_screener", "synced_at",
+    ),
+    "recruiting_candidates_v1": (
+        "candidate_id", "market", "nearest_market", "markets", "source", "sources", "stage",
+        "stages_reached", "applied_at", "created_at", "updated_at", "interview_at", "last_contact_at",
+        "last_touch_at", "application_count", "fit_tier", "fit_score", "overall_score", "tier",
+        "distance_miles", "owner_uid", "zoho_ids", "synced_at",
+    ),
+    "recruiting_jobs_v1": ("job_id", "zoho_job_id", "title", "market", "city", "active", "updated_at", "synced_at"),
+    "recruiting_pipeline_daily_v1": ("date_et", "market", "stage_counts", "applications_new", "stage_changes", "synced_at"),
+    "recruiting_warehouse_sync_v1": ("last_run_at", "watermark", "docs_written", "error", "mode"),
+}
+for _name, _keep in RECRUITING_KEEP.items():
+    COLLECTIONS[_name] = _spec(CLASS_MIRROR, keep=_keep)
 
 # marketing_lead_attribution_v1: closed keep list = the brief's field table. Anything
 # else (e.g. an accidental name/email) is dropped before it reaches the analyst DB.

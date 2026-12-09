@@ -806,18 +806,19 @@ class QaFixTests(unittest.TestCase):
 
     def test_enerflo_sync_drops_match_evidence(self):
         entry = spec.spec_for("enerflo_project_sync_v1")
-        doc = {"result": {"ok": True, "matchScore": 9, "matchedName": "X Y", "matchedAddress": "1 Main St", "matchedPhone": "5855550100", "opportunityId": "o1"}}
+        doc = {"result": {"ok": True, "matchScore": 9, "matchedName": "X Y", "matchedAddress": "1 Main St", "matchedPhone": "5855550100", "opportunityId": "o1", "homeowner": "Z"}, "customerName": "Q"}
         out = spec.mirror_doc(entry, doc, {})
         self.assertEqual(set(out["result"]), {"ok", "matchScore", "opportunityId"})
         self.assertEqual(spec.find_violations(entry, out), [])
 
     def test_web_funnel_daily_drops_test_identifiers(self):
         entry = spec.spec_for("web_funnel_daily_v1")
-        doc = {"filters": {"test_address": "1 Main St", "test_address_grain": "x", "test_traffic": ["a@b.co"], "hosts": ["h"]}, "dropped": {"test_address": 2, "bots": 1}, "visits": 3}
+        doc = {"filters": {"test_address": "1 Main St", "test_address_grain": "x", "test_traffic": ["a@b.co"], "hosts": ["h"]}, "dropped": {"test_address": 2, "bots": 1}, "visits": 3, "sessions": 4}
         out = spec.mirror_doc(entry, doc, {})
         self.assertEqual(out["filters"], {"hosts": ["h"]})
         self.assertEqual(out["dropped"], {"bots": 1})
-        self.assertEqual(out["visits"], 3)
+        self.assertNotIn("visits", out)  # closed keep list
+        self.assertEqual(out["sessions"], 4)
 
     def test_frozen_keep_lists_drop_unknown_new_fields(self):
         for name in spec.FROZEN_KEEP:

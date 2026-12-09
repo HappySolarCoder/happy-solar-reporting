@@ -546,13 +546,31 @@ def transform_named_fill(original: dict[str, Any], projected: dict[str, Any], ct
     return projected
 
 
+ENERFLO_RESULT_KEEP = (
+    "contactId",
+    "contactUpdate",
+    "fromStageId",
+    "matchScore",
+    "ok",
+    "opportunityId",
+    "opportunityUpdate",
+    "pipelineId",
+    "reason",
+    "responseId",
+    "soldStageId",
+)
+ENERFLO_UPDATE_KEEP = ("financeProduct", "financeProductRaw", "reason", "responseId", "salePpw", "updated")
+
+
 def transform_enerflo_sync(original: dict[str, Any], projected: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
-    """Drop the homeowner match evidence (name, address, phone) from result."""
+    """Closed lists inside result; the homeowner match evidence (matchedName/Address/Phone) is dropped."""
     result = projected.get("result")
     if isinstance(result, dict):
-        projected["result"] = {
-            key: value for key, value in result.items() if not str(key).startswith("matched") or key == "matchScore"
-        }
+        kept = {key: result[key] for key in ENERFLO_RESULT_KEEP if key in result}
+        for key in ("contactUpdate", "opportunityUpdate"):
+            if isinstance(kept.get(key), dict):
+                kept[key] = {k: v for k, v in kept[key].items() if k in ENERFLO_UPDATE_KEEP}
+        projected["result"] = kept
     return projected
 
 
@@ -994,7 +1012,11 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
         keep=("total", "open", "closed", "cancelled", "checkedAt", "updatedAt"),
         drop=("projects", "changes", "snapshot"),
     ),
-    "enerflo_project_sync_v1": _spec(CLASS_MIRROR, transform=transform_enerflo_sync),
+    "enerflo_project_sync_v1": _spec(
+        CLASS_MIRROR,
+        keep=("createdAt", "eventKey", "mode", "projectId", "result", "resynced", "updatedAt"),
+        transform=transform_enerflo_sync,
+    ),
     "enerflo_webhook_events_v1": _spec(CLASS_BLOCK),
     "leads": _spec(
         CLASS_MIRROR,
@@ -1028,7 +1050,16 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
         ),
         drop=("payloadJson", "phoneKey", "emailKey", "dueKey", "emailSentAt", "notifyAfter"),
     ),
-    "web_funnel_daily_v1": _spec(CLASS_MIRROR, transform=transform_web_funnel_daily),
+    "web_funnel_daily_v1": _spec(
+        CLASS_MIRROR,
+        keep=(
+            "address_complete", "bill_complete", "by_page", "completed_forms", "cta_clicks", "date",
+            "dropped", "estimate_submit", "filters", "ga4", "ga4_error", "generated_at", "measurement_id",
+            "sessions", "starts", "visits_calculator", "visits_calculator_unit", "visits_total",
+            "visits_wny", "wix_form_submits",
+        ),
+        transform=transform_web_funnel_daily,
+    ),
     "fb_quick_form_processed_v1": _spec(CLASS_SAFE),
     "goals_monthly_v1": _spec(CLASS_SAFE),
     "buffalo_overrides_monthly": _spec(CLASS_SAFE),

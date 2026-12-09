@@ -1057,7 +1057,7 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
             "address_complete", "bill_complete", "by_page", "completed_forms", "cta_clicks", "date",
             "dropped", "estimate_submit", "filters", "ga4", "ga4_error", "generated_at", "measurement_id",
             "sessions", "starts", "visits_calculator", "visits_calculator_unit", "visits_total",
-            "visits_wny", "wix_form_submits",
+            "visits_wny", "wix_form_submits", "ga4_form_submits", "leads_named_fills",
         ),
         transform=transform_web_funnel_daily,
     ),

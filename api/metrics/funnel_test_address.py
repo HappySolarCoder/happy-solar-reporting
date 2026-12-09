@@ -174,17 +174,34 @@ def apply_named_fill_test_day(ga4: dict[str, Any] | None, fills: list[dict[str, 
         out["filters"] = filters
         out["dropped"] = dropped
         return out
-    live_count = len(live)
-    ga4_est = _optional_int(out.get("estimate_submit"))
-    estimate = max(0 if ga4_est is None else ga4_est, live_count)
-    wix = _optional_int(out.get("wix_form_submits"))
-    out["estimate_submit"] = estimate
-    out["completed_forms"] = estimate + (0 if wix is None else wix)
+    # Evan 2026-12-09: leads = server-side named fills (leads_named_fills).
+    # The GA4 form count stays a separate GA4 metric (ga4_form_submits) and is
+    # never raised to the lead count.
     filters["named_fill_counted"] = True
     filters["named_fill_counted_reason"] = "live_named_fills"
     out["filters"] = filters
     out["dropped"] = dropped
     return out
+
+
+def label_lead_and_ga4_counts(doc: dict[str, Any], ga4_raw: dict[str, Any] | None, fills: list[dict[str, Any]] | None, ga4_adjusted: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Add ga4_form_submits (pure GA4) and leads_named_fills (server-side leads)."""
+    raw = ga4_raw or {}
+    est = _optional_int(raw.get("estimate_submit"))
+    wix = _optional_int(raw.get("wix_form_submits"))
+    value = None if est is None and wix is None else (est or 0) + (wix or 0)
+    # Test-traffic lock: when every named fill that day is a test, the day is
+    # zeroed for GA4 too, so ga4_form_submits follows the zeroed completed_forms.
+    filters = ga4_adjusted.get("filters") if isinstance(ga4_adjusted, dict) else None
+    if isinstance(filters, dict) and filters.get("named_fill_zeroed") and value is not None:
+        value = _optional_int(ga4_adjusted.get("completed_forms")) or 0
+    doc["ga4_form_submits"] = value
+    if fills is None:
+        doc["leads_named_fills"] = None
+    else:
+        doc["leads_named_fills"] = len(live_named_fills([f for f in fills if isinstance(f, dict)]))
+    return doc
+
 
 def install(module):
     if getattr(module, "_hawkstone_installed", False):
@@ -268,6 +285,7 @@ def install(module):
         except Exception:
             ingest_info = {"attempted": True, "wrote": 0, "reason": "ingest_failed"}
         ga4 = module.fetch_ga4_event_counts(date_key)
+        ga4_raw = dict(ga4)
         if compact_str(ga4.get("ga4")) != "ok":
             # A failed GA4 fetch must not overwrite or create a partial day.
             error = compact_str(ga4.get("error")) or "ga4_not_ok"
@@ -284,6 +302,7 @@ def install(module):
         fills = fetch_named_fills(db, date_key)
         ga4 = apply_named_fill_test_day(ga4, fills)
         doc = module.build_daily_doc(date_key, ga4)
+        label_lead_and_ga4_counts(doc, ga4_raw, fills, ga4)
         db.collection(module.DAILY_COLLECTION).document(date_key).set(doc, merge=True)
         return {
             "wrote": True,

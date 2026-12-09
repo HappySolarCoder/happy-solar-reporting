@@ -824,6 +824,12 @@ class QaFixTests(unittest.TestCase):
         self.assertNotIn("visits", out)  # closed keep list
         self.assertEqual(out["sessions"], 4)
 
+    def test_web_funnel_daily_mirrors_labeled_ga4_and_lead_counts(self):
+        entry = spec.spec_for("web_funnel_daily_v1")
+        out = spec.mirror_doc(entry, {"date": "2026-12-03", "ga4_form_submits": 0, "leads_named_fills": 2, "completed_forms": 0}, {})
+        self.assertEqual(out["ga4_form_submits"], 0)
+        self.assertEqual(out["leads_named_fills"], 2)
+
     def test_frozen_keep_lists_drop_unknown_new_fields(self):
         for name in spec.FROZEN_KEEP:
             entry = spec.spec_for(name)

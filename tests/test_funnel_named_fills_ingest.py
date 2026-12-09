@@ -323,6 +323,46 @@ class RollupIngestHookTests(unittest.TestCase):
         self.assertEqual(out["doc"]["estimate_submit"], 0)
         self.assertEqual(out["doc"]["completed_forms"], 0)
 
+    def _rollup_written_doc(self, ga4, fills):
+        funnel, patch_mod = _load_installed()
+        db = _fake_db()
+        with patch.object(ingest, "gmail_configured", return_value=False), patch.object(
+            funnel, "fetch_ga4_event_counts", return_value=ga4
+        ), patch.object(patch_mod, "fetch_named_fills", return_value=fills):
+            out = funnel.rollup_day(db, "2026-12-03")
+        return out["doc"], db.sets
+
+    def test_written_doc_labels_ga4_forms_and_named_fill_leads_separately(self):
+        ga4 = {"ga4": "ok", "estimate_submit": 0, "wix_form_submits": 0, "completed_forms": 0,
+               "dropped": {"test_address": 0}, "filters": {}}
+        live = [
+            {"date": "2026-12-03", "name": "Jane Neighbor", "email": "jane@example.com", "address": "100 Sullys Trail"},
+            {"date": "2026-12-03", "name": "Sam Owner", "email": "sam@example.com", "address": "12 Oak St"},
+        ]
+        doc, sets = self._rollup_written_doc(ga4, live)
+        self.assertEqual(doc["estimate_submit"], 0)
+        self.assertEqual(doc["completed_forms"], 0)
+        self.assertEqual(doc["ga4_form_submits"], 0)
+        self.assertEqual(doc["leads_named_fills"], 2)
+        self.assertEqual(sets[-1]["payload"]["leads_named_fills"], 2)
+
+    def test_written_doc_keeps_higher_ga4_count_separate_from_leads(self):
+        ga4 = {"ga4": "ok", "estimate_submit": 3, "wix_form_submits": 1, "completed_forms": 4,
+               "dropped": {"test_address": 0}, "filters": {}}
+        live = [{"date": "2026-12-03", "name": "Jane Neighbor", "email": "jane@example.com", "address": "100 Sullys Trail"}]
+        doc, _ = self._rollup_written_doc(ga4, live)
+        self.assertEqual(doc["ga4_form_submits"], 4)
+        self.assertEqual(doc["leads_named_fills"], 1)
+
+    def test_written_doc_all_test_day_zeroes_ga4_form_submits(self):
+        ga4 = {"ga4": "ok", "estimate_submit": 2, "wix_form_submits": 0, "completed_forms": 2,
+               "dropped": {"test_address": 0}, "filters": {}}
+        tests = [{"date": "2026-12-03", "name": "Test Test", "email": "adchday@gmail.com", "address": "313 E Stonebridge Dr"}]
+        doc, _ = self._rollup_written_doc(ga4, tests)
+        self.assertEqual(doc["completed_forms"], 0)
+        self.assertEqual(doc["ga4_form_submits"], 0)
+        self.assertEqual(doc["leads_named_fills"], 0)
+
     def test_rollup_without_gmail_does_not_require_gmail(self):
         funnel, patch_mod = _load_installed()
         called = {"ingest": 0}

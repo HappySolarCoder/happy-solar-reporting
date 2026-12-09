@@ -399,6 +399,20 @@ class SpecTests(unittest.TestCase):
             self.assertIsNone(entry["keep"])
             self.assertIsNone(entry["transform"])
 
+    def test_recruiting_collections_are_closed_keep_lists_without_applicant_pii(self):
+        pii = ("name", "email", "emails", "phone", "phones", "phoneE164", "street", "address", "zip", "state",
+               "resumeRefs", "resume", "payload", "screenerQA", "dedupeKeys", "tags", "body")
+        self.assertEqual(set(spec.RECRUITING_KEEP), {n for n in spec.COLLECTIONS if n.startswith("recruiting_")})
+        for name, keep in spec.RECRUITING_KEEP.items():
+            entry = spec.COLLECTIONS[name]
+            self.assertEqual(entry["class"], "mirror", name)
+            self.assertEqual(entry["keep"], keep, name)
+            for key in pii:
+                self.assertNotIn(key, keep, name)
+                self.assertTrue(spec.dropped_key(entry, key), name + ":" + key)
+            for key in keep:
+                self.assertFalse(spec.dropped_key(entry, key), name + ":" + key)
+
     def test_custom_field_allowlist_is_the_plan_list(self):
         self.assertEqual(len(spec.CUSTOM_FIELD_IDS), 42)
         self.assertIn("P9oBjgbZjJdeE0OkBj9T", spec.CUSTOM_FIELD_IDS)

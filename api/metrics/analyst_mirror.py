@@ -47,6 +47,7 @@ PAGE_SIZE = 500
 OVERLAP = timedelta(hours=2)
 BACKFILL_HANDOFF = timedelta(hours=6)
 ID_PAGE_SIZE = 5000
+COMMIT_CHUNK = 100
 DEFAULT_DEADLINE_S = 80.0
 PHOENIX = ZoneInfo("America/Phoenix")
 EXPECTED_VALUE_TYPE = {
@@ -182,11 +183,14 @@ def commit_analyst_writes(analyst: Any, collection: str, docs: list[tuple[str, d
     """Full-document set() on the analyst database only."""
     if not docs:
         return
-    batch = analyst.batch()
     col = analyst.collection(collection)
-    for doc_id, data in docs:
-        batch.set(col.document(str(doc_id)), data)
-    batch.commit()
+    # Firestore caps one commit request at 10 MiB; wide docs (monday_projects_v1)
+    # exceed that at 500 per batch, so commit in smaller chunks.
+    for start in range(0, len(docs), COMMIT_CHUNK):
+        batch = analyst.batch()
+        for doc_id, data in docs[start : start + COMMIT_CHUNK]:
+            batch.set(col.document(str(doc_id)), data)
+        batch.commit()
 
 
 def delete_analyst_docs(analyst: Any, collection: str, doc_ids: list[str]) -> None:

@@ -842,6 +842,30 @@ class QaFixTests(unittest.TestCase):
         self.assertIsNone(spec.clean_monday_text("5855550100"))
         self.assertEqual(spec.clean_monday_text("42"), "42")
 
+    def test_commits_are_chunked(self):
+        commits = []
+
+        class Batch:
+            def __init__(self):
+                self.ops = []
+            def set(self, ref, data):
+                self.ops.append(ref)
+            def commit(self):
+                commits.append(len(self.ops))
+
+        class Col:
+            def document(self, doc_id):
+                return doc_id
+
+        class Db:
+            def batch(self):
+                return Batch()
+            def collection(self, name):
+                return Col()
+
+        engine.commit_analyst_writes(Db(), "x", [(str(i), {}) for i in range(250)])
+        self.assertEqual(commits, [100, 100, 50])
+
     def test_reconcile_listing_stops_at_deadline(self):
         with self.assertRaises(engine.ListingFailed):
             engine.collect_ids(object(), lambda: True)

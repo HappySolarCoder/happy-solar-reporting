@@ -99,7 +99,7 @@ class ScorecardSourceGuardTests(unittest.TestCase):
 class DesignerScoringTests(unittest.TestCase):
     def test_missing_docs_leave_conversion_null_not_not_live_yet(self):
         lane = scoring.score_designer([], [], week_dates=["2026-08-17", "2026-08-18"])
-        volume = _row(lane, "Completed form volume")
+        volume = _row(lane, "Lead volume (named fills)")
         sessions = _row(lane, "Sessions → completed form")
         start = _row(lane, "Start → completed form")
         self.assertEqual(volume["status"], "baseline_pending")
@@ -119,10 +119,11 @@ class DesignerScoringTests(unittest.TestCase):
             "estimate_submit": 3,
             "wix_form_submits": 0,
             "completed_forms": 3,
+            "leads_named_fills": 3,
             "ga4": "ok",
         }
         lane = scoring.score_designer([week_doc], [week_doc], week_dates=["2026-08-17"])
-        volume = _row(lane, "Completed form volume")
+        volume = _row(lane, "Lead volume (named fills)")
         sessions = _row(lane, "Sessions → completed form")
         start = _row(lane, "Start → completed form")
         self.assertEqual(volume["status"], "baseline_pending")
@@ -171,13 +172,14 @@ class DesignerScoringTests(unittest.TestCase):
         week_doc = {
             "date": "2026-08-17",
             "completed_forms": 4,
+            "leads_named_fills": 4,
             "sessions": 50,
             "starts": 8,
             "estimate_submit": 4,
             "ga4": "ok",
         }
         lane = scoring.score_designer([week_doc], lookback, week_dates=["2026-08-17"])
-        volume = _row(lane, "Completed form volume")
+        volume = _row(lane, "Lead volume (named fills)")
         self.assertEqual(volume["value"], 4)
         self.assertEqual(volume["status"], "informational")
         self.assertNotEqual(volume["status"], "baseline_pending")
@@ -269,7 +271,7 @@ class BorisAndDataTests(unittest.TestCase):
         self.assertEqual(payload["not_scored"], ["Charles"])
         designer = payload["lanes"]["designer"]
         self.assertEqual(_row(designer, "Sessions → completed form")["status"], "not_wired")
-        self.assertEqual(_row(designer, "Completed form volume")["status"], "baseline_pending")
+        self.assertEqual(_row(designer, "Lead volume (named fills)")["status"], "baseline_pending")
         blob = json.dumps(payload)
         self.assertNotIn("ghl_contacts_v2", blob)
         html = page.render_html(payload)

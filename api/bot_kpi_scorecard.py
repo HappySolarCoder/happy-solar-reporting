@@ -225,7 +225,7 @@ def render_html(payload: dict) -> str:
     {lanes_html}
     <div class="card">
       <div class="lane-title">Contract</div>
-      <div class="contract">Lead = estimate_submit or wix_form_submit.
+      <div class="contract">Lead = server-side named fills (web_funnel_named_fills_v1). GA4 forms are separate.
 Designer conversion is scored live against 2% and 25% when warehouse/GA4 numbers exist.
 If docs/GA4 are missing, value is null and status is not_wired or unknown.
 Social does not invent reach. Boris is a checklist (PR 129 / 270e335 is a known fact, not a live hang probe).

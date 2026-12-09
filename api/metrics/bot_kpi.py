@@ -2,8 +2,8 @@
 
 """Weekly bot KPI scoring (Data owns this contract).
 
-Lead = completed calculator (`estimate_submit`) or `/contact-me` submit
-(`wix_form_submit`). Not a GHL contact. Not Facebook reach.
+Lead = server-side named fills (web_funnel_named_fills_v1). GA4 form submits
+(completed_forms) stay a separate GA4 metric. Not a GHL contact.
 
 Lanes: Designer / Social / Boris / Data. No Charles widget.
 
@@ -61,8 +61,8 @@ ALLOWED_STATUSES = (
 )
 
 LEAD_DEFINITION = (
-    "Completed calculator (estimate_submit) or /contact-me submit (wix_form_submit). "
-    "Not a GHL contact. Not Facebook reach."
+    "Lead = server-side named fills (web_funnel_named_fills_v1, leads_named_fills on the daily doc; "
+    "older days count live named fills directly). Tests excluded. Not GA4 forms. Not a GHL contact."
 )
 
 
@@ -348,11 +348,29 @@ def inspect_warm_cache() -> dict[str, Any]:
     }
 
 
+def _funnel_patch_module():
+    import importlib.util
+    import sys
+
+    name = "hs_funnel_test_address_for_bot_kpi"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent / "funnel_test_address.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def score_designer(
     week_docs: list[dict[str, Any]],
     lookback_docs: list[dict[str, Any]],
     *,
     week_dates: list[str],
+    lead_counts: dict[str, int] | None = None,
+    lead_counts_ok: bool = False,
+    today: str | None = None,
 ) -> dict[str, Any]:
     """Designer: volume + live conversion against goals when numbers exist."""
     week_by_date = {compact_str(doc.get("date") or doc.get("_id")): doc for doc in week_docs}
@@ -362,14 +380,32 @@ def score_designer(
     instrumented = sum(1 for doc in lookback_docs if is_instrumented_day(doc))
     volume_ready = instrumented >= INSTRUMENTED_DAYS_REQUIRED
 
-    completed = _sum_optional([completed_forms_of(doc) for doc in present_week_docs])
+    ga4_completed = _sum_optional([completed_forms_of(doc) for doc in present_week_docs])
+    # Evan 2026-12-09: lead volume = server-side named fills (leads_named_fills).
+    # Older daily docs without the field fall back to counting live named fills
+    # for that day. Never GA4 forms.
+    patch = _funnel_patch_module()
+    lead_values: list[int | None] = []
+    lead_sources: dict[str, str] = {}
+    for day in week_dates:
+        if today and day > today:
+            continue
+        doc = week_by_date.get(day)
+        value, source = patch.leads_for_day(doc, day, lead_counts, lead_counts_ok)
+        lead_values.append(value)
+        lead_sources[day] = source
+    # Any elapsed day whose lead count is unknown makes the week total null, not low.
+    if lead_values and all(v is not None for v in lead_values):
+        completed = sum(int(v) for v in lead_values)
+    else:
+        completed = None
     sessions = _sum_optional([_as_optional_int((doc or {}).get("sessions")) for doc in present_week_docs])
     starts = _sum_optional([_as_optional_int((doc or {}).get("starts")) for doc in present_week_docs])
     estimate_submit = _sum_optional(
         [_as_optional_int((doc or {}).get("estimate_submit")) for doc in present_week_docs]
     )
 
-    session_to_form = ratio(completed, sessions)
+    session_to_form = ratio(ga4_completed, sessions)
     start_to_form = ratio(estimate_submit, starts)
 
     if volume_ready:
@@ -383,7 +419,7 @@ def score_designer(
         volume_notes = (
             f"{instrumented}/{INSTRUMENTED_DAYS_REQUIRED} instrumented days in last "
             f"{FUNNEL_LOOKBACK_DAYS} NY dates. Volume goal stays baseline pending. "
-            "A lead is estimate_submit or wix_form_submit — not a GHL contact."
+            + LEAD_DEFINITION
         )
 
     if not present_week_docs:
@@ -416,7 +452,7 @@ def score_designer(
         "week_docs_present": len(present_week_docs),
         "rows": [
             metric_row(
-                "Completed form volume",
+                "Lead volume (named fills)",
                 completed,
                 "baseline pending",
                 volume_status,
@@ -827,6 +863,7 @@ def compute(
     window = resolve_week(year=year, week=week, start=start, end=end, as_of=as_of)
     lookback_dates = last_n_dates(FUNNEL_LOOKBACK_DAYS, as_of=(as_of or ny_now()).date())
     funnel_ids = list(dict.fromkeys([*window.dates, *lookback_dates]))
+    today = (as_of or ny_now()).date().isoformat()
 
     if funnel_docs is None:
         funnel_docs = get_docs_by_ids(db, FUNNEL_COLLECTION, funnel_ids)
@@ -859,7 +896,26 @@ def compute(
         if compact_str(doc.get("date") or doc.get("_id")) in set(window.dates)
     ]
 
-    designer = score_designer(week_funnel_docs, lookback_docs, week_dates=window.dates)
+    week_by_date_all = {compact_str(doc.get("date") or doc.get("_id")): doc for doc in week_funnel_docs}
+    lead_days = [day for day in window.dates if day <= today]
+    missing_lead_days = [
+        day for day in lead_days
+        if (week_by_date_all.get(day) or {}).get("leads_named_fills") is None
+    ]
+    lead_counts: dict[str, int] = {}
+    lead_counts_ok = not missing_lead_days
+    if missing_lead_days and db is not None:
+        lead_counts, lead_counts_ok = _funnel_patch_module().live_named_fill_counts_by_day(
+            db, min(missing_lead_days), max(missing_lead_days)
+        )
+    designer = score_designer(
+        week_funnel_docs,
+        lookback_docs,
+        week_dates=window.dates,
+        lead_counts=lead_counts,
+        lead_counts_ok=lead_counts_ok,
+        today=today,
+    )
     social = score_social(loaded_social if isinstance(loaded_social, dict) else None)
     boris = score_boris(loaded_raydar if isinstance(loaded_raydar, dict) else None)
 

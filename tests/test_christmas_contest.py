@@ -266,6 +266,11 @@ class PageTests(unittest.TestCase):
         for marker in ("__NAV_CSS__", "__NAV_HTML__", "__LOGIC_JS__", "__FEEDS__", "__BLOOM_FRAME__", "__JS_TOKEN__", "__JS_GETJSON__", "__SANTA__", "__FLAKES__", "__BULBS__"):
             self.assertNotIn(marker, html)
         self.assertIn("var ChristmasContest", html)
+        # Demo-only FMA comes from the auth-gated JSON config. The shell names nobody.
+        self.assertIn("demo_only_fmas", html)
+        self.assertIn("demoOnly: demoOnly", html)
+        self.assertNotIn("Calabrese", html)
+        self.assertNotIn("Ollie", html)
         source = (API / "christmas_contest.py").read_text(encoding="utf-8")
         self.assertNotIn("identity_for_chat", source)
         self.assertNotIn("google.cloud", source)
@@ -301,6 +306,14 @@ class PageTests(unittest.TestCase):
         )
         self.assertEqual(feeds["self_gen"]["g1"], feeds["sales"]["g1"] + "&lead_source=Self%20Gen")
         self.assertEqual(feeds["self_gen"]["g2"], feeds["sales"]["g2"] + "&lead_source=Self%20Gen")
+
+    def test_demo_only_fma_is_config_not_a_new_feed(self):
+        self.assertEqual(page.DEMO_ONLY_FMAS, ({"name": "Ollie Calabrese", "setterLastName": "Calabrese"},))
+        # No new feed: his demos ride the same demo_rate setter feed as every FMA.
+        self.assertEqual(sorted(page.FEEDS), ["demos", "roster", "sales", "self_gen"])
+        config = page.contest_config()
+        self.assertEqual(config["demo_only_fmas"], [dict(person) for person in page.DEMO_ONLY_FMAS])
+        self.assertEqual([(w["id"], w["demos"], w["cash"]) for w in config["fma_weeks"]], [("w1", 5, 500), ("w2", 5, 500), ("w3", 4, 500)])
 
     def test_json_role_gate_does_not_build_a_board(self):
         def allowed(headers):
@@ -345,6 +358,7 @@ class PageTests(unittest.TestCase):
                 [("2026-12-01", "2026-12-23", 9, 2000), ("2026-12-01", "2027-01-01", 12, 1000)],
             )
             self.assertEqual(body["solar_consultants"]["self_gen_weight"], 2)
+            self.assertEqual(body["demo_only_fmas"], [{"name": "Ollie Calabrese", "setterLastName": "Calabrese"}])
             self.assertNotIn("@", raw.decode())
             self.assertEqual(config.call_count, 1)
 

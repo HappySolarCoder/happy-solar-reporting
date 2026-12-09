@@ -30,6 +30,12 @@ metric feeds (read-only GETs):
   lead_source=Self Gen for the Self Gen count that is worth 2.
   Consultant sales windows start 2026-12-01.
 
+Demo-only FMA: Ollie Calabrese sets inbound and 3PL appointments and does not
+knock doors, so he is scored on demos alone (same $500, windows, and goals).
+His demos come from the same demo_rate setter last name feed as every other FMA
+(setter last name "Calabrese"). He is listed in DEMO_ONLY_FMAS and served by the
+JSON config, never in the HTML shell. No other FMA's count changes.
+
 Dates, countdowns, and the clock are America/Phoenix. The metric feeds cut
 their days in America/New_York and ignore a timezone parameter (locked).
 Rules live in christmas_contest_logic.txt.
@@ -74,6 +80,9 @@ FMA_WEEKS = (
     {"id": "w1", "label": "Week 1", "start": "2026-12-02", "end": "2026-12-09", "demos": 5, "doors": DOOR_GOAL, "cash": 500},
     {"id": "w2", "label": "Week 2", "start": "2026-12-10", "end": "2026-12-16", "demos": 5, "doors": DOOR_GOAL, "cash": 500},
     {"id": "w3", "label": "Week 3", "start": "2026-12-17", "end": "2026-12-23", "demos": 4, "doors": DOOR_GOAL, "cash": 500},
+)
+DEMO_ONLY_FMAS = (
+    {"name": "Ollie Calabrese", "setterLastName": "Calabrese"},
 )
 SC_GOALS = (
     {"id": "g1", "label": "9 sales by 12/23", "start": SC_START, "end": "2026-12-23", "sales": 9, "cash": 2000},
@@ -131,6 +140,7 @@ def contest_config() -> dict:
         "timezone": TIMEZONE,
         "metrics_timezone": METRICS_TIMEZONE,
         "fma_weeks": [dict(week) for week in FMA_WEEKS],
+        "demo_only_fmas": [dict(person) for person in DEMO_ONLY_FMAS],
         "solar_consultants": {
             "goals": [dict(goal) for goal in SC_GOALS],
             "self_gen_weight": SELF_GEN_WEIGHT,
@@ -547,14 +557,16 @@ __BLOOM_FRAME__
         var pace = "";
         if (w.status === "live" && w.state !== "earned") {
           var left = w.demos.length - w.demos.elapsed;
-          pace = '<p class="cc-sub-line">' + esc(Math.max(0, w.demos.remaining || 0)) + " " + CC.countUnit(w.demos.remaining, "demo", "demos") + ", " + esc(Math.max(0, w.doors.remaining || 0)) + " doors to go · " + esc(left) + " " + CC.countUnit(left, "day", "days") + " left</p>";
+          var doorsLeft = w.doors ? ", " + esc(Math.max(0, w.doors.remaining || 0)) + " doors" : "";
+          pace = '<p class="cc-sub-line">' + esc(Math.max(0, w.demos.remaining || 0)) + " " + CC.countUnit(w.demos.remaining, "demo", "demos") + doorsLeft + " to go · " + esc(left) + " " + CC.countUnit(left, "day", "days") + " left</p>";
         }
         return '<div class="cc-wk state-' + esc(w.state) + '"><div class="cc-wk-top"><strong>' + esc(w.label) + (w.state === "earned" ? " · " + esc(money(w.cash)) : "") + "</strong>" + chip(w.state, label) + "</div>" +
-          meter(w.demos, CC.countUnit(w.demos.goal, "demo", "demos"), "demos") + meter(w.doors, "doors", "doors") + pace + "</div>";
+          meter(w.demos, CC.countUnit(w.demos.goal, "demo", "demos"), "demos") + (w.doors ? meter(w.doors, "doors", "doors") : "") + pace + "</div>";
       }
 
       function fmaCard(person) {
         var detail = person.sharedNames && person.sharedNames.length > 1 ? '<p class="cc-detail">Shared last name: ' + esc(person.sharedNames.join(", ")) + "</p>" : "";
+        if (person.demoOnly) detail += '<p class="cc-detail">Scored on demos only. Sets inbound and 3PL appointments.</p>';
         var cash = person.earnedCash > 0
           ? '<span class="cc-cash">' + esc(money(person.earnedCash)) + " earned</span>"
           : '<span class="cc-cash is-zero">$0 so far</span>';
@@ -753,7 +765,8 @@ __BLOOM_FRAME__
           if (!sales[g.id]) problems.push("Sales for " + g.label + " did not load (" + (sres.ok ? "missing" : sres.status) + ").");
           else if (!selfGen[g.id]) problems.push("Self Gen sales for " + g.label + " did not load, so Self Gen shows as one sale for now.");
         }
-        state.fmas = CC.buildFmas({ today: today, demosByWeek: demosByWeek, roster: roster, rosterUnavailable: rosterUnavailable });
+        var demoOnly = gate.data && Array.isArray(gate.data.demo_only_fmas) ? gate.data.demo_only_fmas : [];
+        state.fmas = CC.buildFmas({ today: today, demosByWeek: demosByWeek, roster: roster, rosterUnavailable: rosterUnavailable, demoOnly: demoOnly });
         state.closers = CC.buildClosers({ today: today, sales: sales, selfGen: selfGen });
         var missing = {
           fmas: rosterUnavailable ? "The FMA roster and door counts did not load. Demos are FMAs only, so no FMA counts to show." : "",

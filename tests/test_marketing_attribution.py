@@ -131,5 +131,17 @@ class AttributionTests(unittest.TestCase):
         self.assertIsNone(got["G2"]["meta_campaign_id"])
 
 
+    def test_repeat_submission_after_window_keeps_stored_organic_channel(self):
+        old = {"contactId": "C7", "lead_kind": "website_estimate", "first_lead_at": datetime(2026, 12, 1, 15, tzinfo=timezone.utc),
+               "lead_date_et": "2026-12-01", "channel": "organic_utm", "channel_reasons": ["utm google/organic"]}
+        fills = [("f", {"date": "2026-12-06", "received_at": "2026-12-06T15:00:00Z", "ghlContactId": "C7", "landingPage": "/estimate"})]
+        opps = {"C7": [(datetime(2026, 12, 1, 15, 1, tzinfo=timezone.utc), "o1")]}
+        docs, _ = attr.build_docs([], fills, {}, opps, NOW)
+        self.assertEqual(docs[0]["channel"], "returning")
+        merged = attr.merge_with_existing(docs, {"C7": old})[0]
+        self.assertEqual(merged["channel"], "organic_utm")
+        self.assertEqual(merged["lead_date_et"], "2026-12-01")
+
+
 if __name__ == "__main__":
     unittest.main()

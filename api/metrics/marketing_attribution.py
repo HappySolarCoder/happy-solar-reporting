@@ -384,7 +384,9 @@ def merge_with_existing(docs: list[dict[str, Any]], existing: dict[str, dict[str
         old_ch, new_ch = old.get("channel"), doc.get("channel")
         if old_ch in PAID_CHANNELS and new_ch not in PAID_CHANNELS:
             merged["channel"] = old_ch
-        elif old_ch in PAID_CHANNELS and new_ch in PAID_CHANNELS and old_is_earlier:
+        elif old_is_earlier and new_ch not in PAID_CHANNELS and old_ch:
+            # The stored channel belongs to the earlier first lead (e.g. organic_utm);
+            # a later repeat submission must not relabel it returning/organic_direct.
             merged["channel"] = old_ch
         merged["channel_reasons"] = list(dict.fromkeys(list(old.get("channel_reasons") or []) + list(doc.get("channel_reasons") or [])))
         merged["source_refs"] = sorted(set(list(old.get("source_refs") or []) + list(doc.get("source_refs") or [])))

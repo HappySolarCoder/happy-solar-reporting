@@ -147,7 +147,7 @@ class RestoreDispatchTests(unittest.TestCase):
 
 
 class RestoreConfigTests(unittest.TestCase):
-    def test_rewrite_is_filesystem_fallback_and_cron_is_unchanged(self):
+    def test_rewrite_is_filesystem_fallback_and_crons_are_listed(self):
         rewrites = VERCEL.get("rewrites") or []
         api_rewrite = next(item for item in rewrites if item.get("source") == "/api/:path*")
         self.assertEqual(api_rewrite["destination"], "/api?hs=:path*")
@@ -155,8 +155,13 @@ class RestoreConfigTests(unittest.TestCase):
         self.assertEqual(len(private_page), 1)
         self.assertEqual(private_page[0]["destination"], "/api?hs=private/fma_payroll_page")
         crons = VERCEL.get("crons") or []
-        self.assertEqual(len(crons), 1)
-        self.assertEqual(crons[0]["path"], "/api/warm_cache")
+        self.assertEqual(
+            [(item.get("path"), item.get("schedule")) for item in crons],
+            [
+                ("/api/warm_cache", "0 * * * *"),
+                ("/api/meta_ads_warehouse_sync", "30 11 * * *"),
+            ],
+        )
         include = ((VERCEL.get("functions") or {}).get("api/index.py") or {}).get(
             "includeFiles"
         )

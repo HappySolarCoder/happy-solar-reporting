@@ -412,6 +412,8 @@ class SpecTests(unittest.TestCase):
                 self.assertTrue(spec.dropped_key(entry, key), name + ":" + key)
             for key in keep:
                 self.assertFalse(spec.dropped_key(entry, key), name + ":" + key)
+                for word in ("name", "email", "phone", "address", "street", "zip", "resume"):
+                    self.assertNotIn(word, key.lower().replace("job_title", "").replace("zoho_candidate_id", ""), name + ":" + key)
 
     def test_custom_field_allowlist_is_the_plan_list(self):
         self.assertEqual(len(spec.CUSTOM_FIELD_IDS), 42)

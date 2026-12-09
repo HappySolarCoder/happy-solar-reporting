@@ -18,6 +18,9 @@
     },
     "api/website_traffic.py": {
       "maxDuration": 90
+    },
+    "api/meta_ads_warehouse_sync.py": {
+      "maxDuration": 90
     }
   },
   "rewrites": [
@@ -46,6 +49,10 @@
     {
       "path": "/api/warm_cache",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/meta_ads_warehouse_sync",
+      "schedule": "30 11 * * *"
     }
   ]
 }

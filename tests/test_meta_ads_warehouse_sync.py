@@ -365,6 +365,8 @@ class GraphReadOnlyTests(unittest.TestCase):
         self.assertIn("ACTIVE", statuses)
         self.assertIn("PAUSED", statuses)
         self.assertIn("ARCHIVED", statuses)
+        for group in (sync.CAMPAIGN_STATUSES, sync.ADSET_STATUSES, sync.AD_STATUSES):
+            self.assertNotIn("DELETED", group)
         self.assertNotIn("status=", adsets.replace("effective_status", ""))
         self.assertTrue(urllib.parse.urlparse(adsets).path.endswith("/adsets"))
 

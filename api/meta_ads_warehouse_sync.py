@@ -84,10 +84,11 @@ AD_FIELDS = (
     "creative{id,object_type,url_tags}"
 )
 
+# DELETED is not listed. Graph rejects effective_status containing DELETED
+# on these edges (error 1815001). A deleted object can only be read by id.
 CAMPAIGN_STATUSES = (
     "ACTIVE",
     "PAUSED",
-    "DELETED",
     "ARCHIVED",
     "IN_PROCESS",
     "WITH_ISSUES",
@@ -95,7 +96,6 @@ CAMPAIGN_STATUSES = (
 ADSET_STATUSES = (
     "ACTIVE",
     "PAUSED",
-    "DELETED",
     "ARCHIVED",
     "CAMPAIGN_PAUSED",
     "IN_PROCESS",
@@ -104,7 +104,6 @@ ADSET_STATUSES = (
 AD_STATUSES = (
     "ACTIVE",
     "PAUSED",
-    "DELETED",
     "PENDING_REVIEW",
     "DISAPPROVED",
     "PREAPPROVED",
@@ -645,9 +644,11 @@ def _graph_error_code(error: Any, *, http_code: Any = None) -> str:
         label = f"graph_error_{code}" if code is not None else "graph_error"
     if sub is not None:
         label = f"{label}_{sub}"
-    message = text(error.get("message"))[:180] if isinstance(error, dict) else ""
+    message = ""
+    if isinstance(error, dict):
+        message = text(error.get("error_user_msg")) or text(error.get("message"))
     if message:
-        label = f"{label}: {seal(message, None)}"
+        label = f"{label}: {seal(message[:180], None)}"
     return label
 
 
@@ -969,7 +970,7 @@ def run_sync(
             max_pages=MAX_ENTITY_PAGES,
         )
         if edge_error:
-            entity_error = edge_error
+            entity_error = f"{edge}:{edge_error}"
             by_level = {}
             break
         by_level[level] = entity_rows

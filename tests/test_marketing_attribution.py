@@ -143,5 +143,16 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(merged["lead_date_et"], "2026-12-01")
 
 
+    def test_later_google_repeat_does_not_take_stored_meta_lead(self):
+        old = {"contactId": "M1", "lead_kind": "quick_form", "first_lead_at": datetime(2026, 12, 1, 15, tzinfo=timezone.utc),
+               "lead_date_et": "2026-12-01", "channel": "paid_meta", "meta_campaign_id": "120"}
+        fills = [("g", {"date": "2026-12-06", "received_at": "2026-12-06T15:00:00Z", "ghlContactId": "M1", "landingPage": "/e?gclid=1"})]
+        docs, _ = attr.build_docs([], fills, {}, {}, NOW)
+        self.assertEqual(docs[0]["channel"], "paid_google")
+        merged = attr.merge_with_existing(docs, {"M1": old})[0]
+        self.assertEqual(merged["channel"], "paid_meta")
+        self.assertEqual(merged["meta_campaign_id"], "120")
+
+
 if __name__ == "__main__":
     unittest.main()

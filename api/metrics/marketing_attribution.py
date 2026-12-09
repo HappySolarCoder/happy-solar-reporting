@@ -382,12 +382,20 @@ def merge_with_existing(docs: list[dict[str, Any]], existing: dict[str, dict[str
             merged["lead_date_et"] = old.get("lead_date_et")
             merged["lead_kind"] = old.get("lead_kind") or doc.get("lead_kind")
         old_ch, new_ch = old.get("channel"), doc.get("channel")
-        if old_ch in PAID_CHANNELS and new_ch not in PAID_CHANNELS:
-            merged["channel"] = old_ch
-        elif old_is_earlier and new_ch not in PAID_CHANNELS and old_ch:
-            # The stored channel belongs to the earlier first lead (e.g. organic_utm);
-            # a later repeat submission must not relabel it returning/organic_direct.
-            merged["channel"] = old_ch
+        rank = {"paid_meta": 0, "paid_google": 1, "returning": 2, "organic_utm": 3, "organic_direct": 4, "unknown": 5}
+        if old_is_earlier:
+            # Channel belongs to the first lead. A later paid touch only upgrades a non-paid first lead.
+            if old_ch in PAID_CHANNELS or new_ch not in PAID_CHANNELS:
+                merged["channel"] = old_ch or new_ch
+            else:
+                merged["channel"] = new_ch
+        elif new_first is not None and old_first is not None and new_first < old_first:
+            if new_ch in PAID_CHANNELS or old_ch not in PAID_CHANNELS:
+                merged["channel"] = new_ch
+            else:
+                merged["channel"] = old_ch
+        else:
+            merged["channel"] = min((old_ch, new_ch), key=lambda c: rank.get(c, 9))
         merged["channel_reasons"] = list(dict.fromkeys(list(old.get("channel_reasons") or []) + list(doc.get("channel_reasons") or [])))
         merged["source_refs"] = sorted(set(list(old.get("source_refs") or []) + list(doc.get("source_refs") or [])))
         for key in ("meta_campaign_id", "meta_adset_id", "meta_ad_id", "opportunityId",

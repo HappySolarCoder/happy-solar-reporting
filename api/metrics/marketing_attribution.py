@@ -398,7 +398,7 @@ def merge_with_existing(docs: list[dict[str, Any]], existing: dict[str, dict[str
             merged["channel"] = min((old_ch, new_ch), key=lambda c: rank.get(c, 9))
         merged["channel_reasons"] = list(dict.fromkeys(list(old.get("channel_reasons") or []) + list(doc.get("channel_reasons") or [])))
         merged["source_refs"] = sorted(set(list(old.get("source_refs") or []) + list(doc.get("source_refs") or [])))
-        detail_keys = ("meta_campaign_id", "meta_adset_id", "meta_ad_id", "opportunityId",
+        detail_keys = ("meta_campaign_id", "meta_adset_id", "meta_ad_id",
                        "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "utm_id", "landing_path")
         if old_is_earlier and merged.get("channel") == old_ch:
             # Details follow the first lead whose channel was kept.

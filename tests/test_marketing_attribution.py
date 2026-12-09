@@ -165,5 +165,14 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(merged["meta_campaign_id"], "120")
 
 
+    def test_repeat_opportunity_is_kept_when_stored_lead_had_none(self):
+        old = {"contactId": "O9", "lead_kind": "website_estimate", "first_lead_at": datetime(2026, 12, 1, 15, tzinfo=timezone.utc),
+               "lead_date_et": "2026-12-01", "channel": "organic_utm", "opportunityId": None}
+        fills = [("f", {"date": "2026-12-06", "received_at": "2026-12-06T15:00:00Z", "ghlContactId": "O9", "ghlOpportunityId": "OPP9"})]
+        docs, _ = attr.build_docs([], fills, {}, {}, NOW)
+        merged = attr.merge_with_existing(docs, {"O9": old})[0]
+        self.assertEqual(merged["opportunityId"], "OPP9")
+
+
 if __name__ == "__main__":
     unittest.main()

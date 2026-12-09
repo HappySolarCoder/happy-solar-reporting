@@ -108,11 +108,10 @@ WATERMARKS = {
     "raydar_leads_v1": ("syncedAt", "iso_string"),
     "raydar_field_knock_events_v1": ("syncedAt", "iso_string"),
     "raydar_users_v1": ("syncedAt", "iso_string"),
-    "monday_projects_v1": ("syncedAt", "iso_string"),
+    "monday_projects_v1": ("syncedAt", "iso_string", "timestamp"),
     "notification_events_v1": ("updatedAt", "timestamp"),
     "rehash_call_tracker_v1": ("updatedAt", "timestamp"),
     "rehash_call_tracker_events_v1": ("updatedAt", "timestamp"),
-    "ghl_users_v2": ("syncedAt", "iso_string"),
     "empower_links": ("updated_at", "iso_string"),
     "ghl_opportunity_cycles_v1": ("updatedAt", "iso_string"),
     "ghl_selfgen_rebooks_v1": ("observedAt", "timestamp"),
@@ -230,7 +229,12 @@ class Query:
         for field, op, bound in self._filters:
             if op != ">=":
                 raise AssertionError(op)
-            rows = [row for row in rows if row[1].get(field) is not None and row[1].get(field) >= bound]
+            # Firestore inequalities only match values of the bound's own type.
+            def same_type(value):
+                if isinstance(bound, datetime):
+                    return isinstance(value, datetime)
+                return type(value) is type(bound)
+            rows = [row for row in rows if row[1].get(field) is not None and same_type(row[1].get(field)) and row[1].get(field) >= bound]
 
         def sort_value(row, field):
             if field == "__name__":
@@ -865,6 +869,29 @@ class QaFixTests(unittest.TestCase):
 
         engine.commit_analyst_writes(Db(), "x", [(str(i), {}) for i in range(250)])
         self.assertEqual(commits, [100, 100, 50])
+
+    def test_monday_mixed_watermark_refreshes_timestamp_docs(self):
+        old_str = "2026-07-07T10:00:00.000000+00:00"
+        source = DB({"monday_projects_v1": {
+            "s1": {"boardId": "b", "syncedAt": old_str, "state": "a"},
+            "t1": {"boardId": "b", "syncedAt": datetime(2026, 7, 2, tzinfo=timezone.utc), "state": "old"},
+        }})
+        analyst = DB({"_mirror_state": {"monday_projects_v1": {"watermark": "2026-07-08T17:40:59.315330+00:00", "backfill_done": True}}})
+        # A Timestamp-typed doc changes after the watermark.
+        source.docs["monday_projects_v1"]["t1"] = {"boardId": "b", "syncedAt": datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc), "state": "new"}
+        engine.run_mirror(source, analyst, engine.RunOptions(collections=("monday_projects_v1",)))
+        self.assertEqual(analyst.docs["monday_projects_v1"]["t1"]["state"], "new")
+        wm = analyst.docs["_mirror_state"]["monday_projects_v1"]["watermark"]
+        self.assertTrue(str(wm).startswith("2026-12-09T08:00:00"), wm)
+        self.assertTrue(str(wm).endswith("+00:00"), wm)
+
+    def test_ghl_users_full_overwrite_each_run(self):
+        self.assertIsNone(spec.spec_for("ghl_users_v2")["watermark"])
+        source = DB({"ghl_users_v2": {"u1": {"id": "u1", "name": "New Name", "email": "x@example.com"}}})
+        analyst = DB({"ghl_users_v2": {"u1": {"id": "u1", "name": "Old Name"}}, "_mirror_state": {"ghl_users_v2": {"backfill_done": True}}})
+        engine.run_mirror(source, analyst, engine.RunOptions(collections=("ghl_users_v2",)))
+        self.assertEqual(analyst.docs["ghl_users_v2"]["u1"]["name"], "New Name")
+        self.assertNotIn("email", analyst.docs["ghl_users_v2"]["u1"])
 
     def test_reconcile_listing_stops_at_deadline(self):
         with self.assertRaises(engine.ListingFailed):

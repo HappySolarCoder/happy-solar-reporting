@@ -931,9 +931,9 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
     "ghl_pipelines_v2": _spec(CLASS_SAFE),
     "ghl_pipelines": _spec(CLASS_SAFE),
     "ghl_custom_fields_v2": _spec(CLASS_SAFE),
+    # No reliable syncedAt: small, so it is fully overwritten on every run.
     "ghl_users_v2": _spec(
         CLASS_MIRROR,
-        watermark=("syncedAt", ISO),
         keep=GHL_USER_KEEP,
         drop=GHL_USER_DROP,
     ),
@@ -971,7 +971,8 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
     "raydar_sync_v1": _spec(CLASS_SAFE),
     "monday_projects_v1": _spec(
         CLASS_MIRROR,
-        watermark=("syncedAt", ISO),
+        # syncedAt is a mix of ISO strings and Timestamps; both bounds are queried.
+        watermark=("syncedAt", ISO, TS),
         keep=MONDAY_PROJECT_KEEP,
         drop=MONDAY_PROJECT_DROP,
         transform=transform_monday_project,

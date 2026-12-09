@@ -89,8 +89,10 @@ class QueryCacheTests(unittest.TestCase):
             self.assertGreaterEqual(int(functions[key]["maxDuration"]), 90, key)
         self.assertEqual(functions["api/index.py"]["includeFiles"], "api/**")
         routed = json.dumps({"rewrites": vercel.get("rewrites"), "crons": vercel.get("crons")})
-        for name in ("inbound_cac", "website_traffic", "website_funnel", "web_funnel"):
+        for name in ("inbound_cac", "website_traffic", "website_funnel"):
             self.assertNotIn(name, routed)
+        # web_funnel_rollup is the one scheduled funnel cron (daily 13:15 UTC).
+        self.assertNotIn("web_funnel", json.dumps(vercel.get("rewrites")))
 
 
 class AppointmentOutcomesDateTests(unittest.TestCase):

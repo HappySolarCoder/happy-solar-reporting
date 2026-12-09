@@ -268,6 +268,19 @@ def install(module):
         except Exception:
             ingest_info = {"attempted": True, "wrote": 0, "reason": "ingest_failed"}
         ga4 = module.fetch_ga4_event_counts(date_key)
+        if compact_str(ga4.get("ga4")) != "ok":
+            # A failed GA4 fetch must not overwrite or create a partial day.
+            error = compact_str(ga4.get("error")) or "ga4_not_ok"
+            print(f"web_funnel_rollup_skipped date={date_key} reason={error.split(':')[0]}", flush=True)
+            return {
+                "wrote": False,
+                "skipped": "ga4_not_ok",
+                "collection": module.DAILY_COLLECTION,
+                "id": date_key,
+                "ga4": compact_str(ga4.get("ga4")) or "not_configured",
+                "named_fills": None,
+                "ingest": ingest_info,
+            }
         fills = fetch_named_fills(db, date_key)
         ga4 = apply_named_fill_test_day(ga4, fills)
         doc = module.build_daily_doc(date_key, ga4)

@@ -18,8 +18,10 @@ Params:
 
 from __future__ import annotations
 
+import hmac
 import importlib.util
 import json
+import os
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -44,8 +46,29 @@ def _load_metric():
 metric = _load_metric()
 
 
+def authorized(headers) -> bool:
+    """Vercel cron sends Authorization: Bearer $CRON_SECRET."""
+    secret = os.environ.get("CRON_SECRET") or ""
+    getter = getattr(headers, "get", None)
+    if not secret or getter is None:
+        return False
+    auth = str(getter("Authorization") or getter("authorization") or "")
+    if not auth.lower().startswith("bearer "):
+        return False
+    presented = auth.split(" ", 1)[1].strip()
+    return bool(presented) and hmac.compare_digest(presented.encode("utf-8"), secret.encode("utf-8"))
+
+
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if not authorized(self.headers):
+            body = json.dumps({"error": "unauthorized"}).encode("utf-8")
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         try:
             qs = parse_qs(urlparse(self.path).query)
             date = (qs.get("date", [""])[0] or "").strip() or None

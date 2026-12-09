@@ -69,6 +69,10 @@
     {
       "path": "/api/analyst_mirror?collections=raydar_leads_v1,kixie_calls,monday_projects_v1&reconcile=1",
       "schedule": "45 13 * * 0"
+    },
+    {
+      "path": "/api/web_funnel_rollup",
+      "schedule": "15 13 * * *"
     }
   ]
 }

@@ -147,6 +147,63 @@ assert.equal(later.people[0].weeks[1].state, "earned");
 assert.equal(later.people[0].weeks[2].state, "earned");
 assert.equal(later.people[0].earnedCash, 1000);
 
+// Demo-only FMA (Ollie Calabrese): inbound and 3PL setter, no door goal. Same demo feed,
+// same windows and pace markers. Other FMA rows are identical with or without him.
+const ollie = [{ name: "Ollie Calabrese", setterLastName: "Calabrese" }];
+const ollieDemos = { w1: { ...demosByWeek.w1, Calabrese: 6 }, w2: { Frost: 1 }, w3: {} };
+const withoutOllie = CC.buildFmas({ today: "2026-12-09", demosByWeek: ollieDemos, roster });
+const withOllie = CC.buildFmas({ today: "2026-12-09", demosByWeek: ollieDemos, roster, demoOnly: ollie });
+assert.deepEqual(withOllie.people.filter((p) => !p.demoOnly), withoutOllie.people);
+assert.equal(withoutOllie.people.some((p) => /Calabrese/.test(p.name)), false);
+const oll = withOllie.people.find((p) => p.name === "Ollie Calabrese");
+assert.equal(oll.demoOnly, true);
+assert.equal(oll.weeks[0].demos.total, 6);
+assert.equal(oll.weeks[0].demos.goal, 5);
+assert.equal(oll.weeks[0].doors, null);
+assert.equal(oll.weeks[0].state, "earned"); // no doors needed
+assert.equal(oll.weeks[0].cash, 500);
+assert.equal(oll.earnedCash, 500);
+assert.equal(oll.totalDoors, 0);
+assert.equal(oll.weeks[1].demos.goal, 5);
+assert.equal(oll.weeks[1].state, "upcoming");
+assert.equal(oll.weeks[2].demos.goal, 4);
+assert.equal(withOllie.weeks[0].earners, withoutOllie.weeks[0].earners + 1);
+assert.equal(withOllie.weeks[0].demosHit, withoutOllie.weeks[0].demosHit + 1);
+assert.equal(withOllie.weeks[1].earners, withoutOllie.weeks[1].earners);
+// Pace markers still run on demos: 1 demo on day 4 of 8 projects to 2, behind the 5 goal.
+const olliePace = CC.buildFmas({ today: "2026-12-05", demosByWeek: { w1: { Calabrese: 1 }, w2: {}, w3: {} }, roster: [], demoOnly: ollie });
+assert.equal(olliePace.people[0].weeks[0].demos.state, "behind");
+assert.equal(olliePace.people[0].weeks[0].state, "behind");
+const olliePaceOk = CC.buildFmas({ today: "2026-12-05", demosByWeek: { w1: { Calabrese: 3 }, w2: {}, w3: {} }, roster: [], demoOnly: ollie });
+assert.equal(olliePaceOk.people[0].weeks[0].state, "on-pace");
+// Week 2 needs 5, week 3 needs 4.
+const olliePhases = CC.buildFmas({ today: "2026-12-24", demosByWeek: { w1: {}, w2: { Calabrese: 4 }, w3: { Calabrese: 4 } }, roster: [], demoOnly: ollie });
+assert.equal(olliePhases.people[0].weeks[1].state, "missed");
+assert.equal(olliePhases.people[0].weeks[2].state, "earned");
+assert.equal(olliePhases.people[0].earnedCash, 500);
+// Zero demos so far still shows him on the board. A feed that did not load is unknown.
+const olliePending = CC.buildFmas({ today: "2026-12-03", demosByWeek: { w1: {}, w2: {}, w3: {} }, roster: [], demoOnly: ollie });
+assert.equal(olliePending.people.length, 1);
+assert.equal(olliePending.people[0].weeks[0].demos.total, 0);
+const ollieUnknown = CC.buildFmas({ today: "2026-12-03", demosByWeek: { w1: null, w2: {}, w3: {} }, roster: [], demoOnly: ollie });
+assert.equal(ollieUnknown.people[0].weeks[0].state, "unknown");
+// Another last name or a blank bucket never credits him.
+const olliePlain = CC.buildFmas({ today: "2026-12-09", demosByWeek: { w1: { Frost: 5, none: 3, Calabreses: 4 }, w2: {}, w3: {} }, roster, demoOnly: ollie });
+assert.equal(olliePlain.people.find((p) => p.name === "Ollie Calabrese").weeks[0].demos.total, 0);
+// If he is later added to the roster with doors, he stays demo-only and is not listed twice.
+const olliePlusRoster = CC.buildFmas({
+  today: "2026-12-09",
+  demosByWeek: ollieDemos,
+  roster: roster.concat([{ name: "Ollie Calabrese", setterLastName: "Calabrese", personKey: "oc", daily: { "2026-12-03": { knocks: 5 } } }]),
+  demoOnly: ollie,
+});
+assert.equal(olliePlusRoster.people.filter((p) => /Calabrese/.test(p.name)).length, 1);
+assert.equal(olliePlusRoster.people.find((p) => /Calabrese/.test(p.name)).weeks[0].state, "earned");
+assert.equal(olliePlusRoster.people.find((p) => /Calabrese/.test(p.name)).weeks[0].doors, null);
+// Blank config entries do nothing, and no roster still means no board.
+assert.equal(CC.buildFmas({ today: "2026-12-09", demosByWeek: ollieDemos, roster, demoOnly: [{ name: "", setterLastName: "" }, null] }).people.length, withoutOllie.people.length);
+assert.equal(CC.buildFmas({ today: "2026-12-09", demosByWeek: ollieDemos, roster: [], rosterUnavailable: true, demoOnly: ollie }).people.length, 0);
+
 // A feed that did not load is unknown, not zero.
 const partial = CC.buildFmas({ today: "2026-12-03", demosByWeek: { w1: null, w2: {}, w3: {} }, roster });
 assert.equal(partial.people.length > 0, true);

@@ -11,6 +11,12 @@
  * extra $1,000. Self Gen is worth 2 (a Self Gen sale counts twice).
  * Consultant sales count from 12/1 (FMA weeks still start 12/2).
  *
+ * Demo-only FMAs (input.demoOnly, from the auth-gated JSON config): a setter who
+ * works inbound and 3PL instead of knocking doors earns each week on the demo
+ * goal alone, with the same $500, windows and pace markers. Demos are credited
+ * by setter last name, the same feed and field as every other FMA. Nobody
+ * else's row changes.
+ *
  * Calendar days and countdowns are America/Phoenix (UTC-7, no daylight time).
  * Counts come from the locked metric feeds, which cut their days in
  * America/New_York. Nothing here moves a count.
@@ -152,14 +158,15 @@ var ChristmasContest = (function () {
 
   // One FMA week: both goals must be met to earn the cash.
   // state: earned | missed | upcoming | on-pace | behind | unknown
+  // doors is null for a demo-only FMA: the demo goal alone earns the week.
   function weekState(week, demos, doors, today) {
     var status = rangeStatus(week, today);
-    if (demos.met && doors.met) return "earned";
-    if (demos.state === "unknown" || doors.state === "unknown") return status === "upcoming" ? "upcoming" : "unknown";
+    if (demos.met && (doors === null || doors.met)) return "earned";
+    if (demos.state === "unknown" || (doors !== null && doors.state === "unknown")) return status === "upcoming" ? "upcoming" : "unknown";
     if (status === "final") return "missed";
     if (status === "upcoming") return "upcoming";
     var demoOk = demos.met || demos.state === "on-pace";
-    var doorOk = doors.met || doors.state === "on-pace";
+    var doorOk = doors === null || doors.met || doors.state === "on-pace";
     return demoOk && doorOk ? "on-pace" : "behind";
   }
 
@@ -210,6 +217,22 @@ var ChristmasContest = (function () {
     return total;
   }
 
+  // Demo-only FMAs by setter last name. A roster row with the same last name
+  // becomes demo-only too, so adding him to the roster later does not add a door goal.
+  function applyDemoOnly(groups, demoOnly) {
+    (demoOnly || []).forEach(function (extra) {
+      if (!extra) return;
+      var name = cleanLabel(extra.name);
+      var last = cleanLabel(extra.setterLastName);
+      if (!name || !last || blankBucket(last)) return;
+      var key = "ln:" + normKey(last);
+      var hit = groups.filter(function (g) { return g.key === key; })[0];
+      if (hit) { hit.demoOnly = true; return; }
+      groups.push({ key: key, lastName: last, names: [name], dailies: [], demoOnly: true });
+    });
+    return groups;
+  }
+
   function sortFmas(rows) {
     return rows.slice().sort(function (a, b) {
       if (b.earnedCash !== a.earnedCash) return b.earnedCash - a.earnedCash;
@@ -223,6 +246,7 @@ var ChristmasContest = (function () {
 
   // input.demosByWeek: { w1: {setter last name: demos} | null, ... }
   // input.roster: [{ name, setterLastName, personKey, daily: { "YYYY-MM-DD": { knocks } } }]
+  // input.demoOnly: [{ name, setterLastName }] scored on demos alone (no door goal).
   // Demos are FMAs only. The roster is the allowlist, so without it the board stays empty.
   function buildFmas(input) {
     input = input || {};
@@ -231,14 +255,14 @@ var ChristmasContest = (function () {
     var demosByWeek = input.demosByWeek || {};
     var rosterUnavailable = Boolean(input.rosterUnavailable);
     if (!rosterUnavailable) {
-      rosterRows(input.roster).forEach(function (group) {
+      applyDemoOnly(rosterRows(input.roster), input.demoOnly).forEach(function (group) {
         var weeks = FMA_WEEKS.map(function (week) {
           var map = demosByWeek[week.id];
           var demoTotal = map == null ? null : demoCount(map, group.lastName);
           var doorTotal = 0;
           group.dailies.forEach(function (daily) { doorTotal += sumKnocks(daily, week); });
           var demos = measure(demoTotal, week.demos, week, today);
-          var doors = measure(doorTotal, week.doors, week, today);
+          var doors = group.demoOnly ? null : measure(doorTotal, week.doors, week, today);
           return {
             id: week.id,
             label: week.label,
@@ -255,11 +279,11 @@ var ChristmasContest = (function () {
         var earnedWeeks = 0;
         weeks.forEach(function (w) {
           totalDemos += w.demos.total || 0;
-          totalDoors += w.doors.total || 0;
+          totalDoors += w.doors ? w.doors.total || 0 : 0;
           if (w.state === "earned") { earnedCash += w.cash; earnedWeeks += 1; }
         });
-        if (!totalDemos && !totalDoors) return;
-        rows.push({
+        if (!totalDemos && !totalDoors && !group.demoOnly) return;
+        var row = {
           name: group.names.length === 1 ? group.names[0] : (group.lastName || group.names[0]),
           lastName: group.lastName,
           sharedNames: group.names.length > 1 ? group.names.slice() : [],
@@ -268,7 +292,9 @@ var ChristmasContest = (function () {
           totalDoors: totalDoors,
           earnedCash: earnedCash,
           earnedWeeks: earnedWeeks
-        });
+        };
+        if (group.demoOnly) row.demoOnly = true;
+        rows.push(row);
       });
     }
     var weekSummaries = FMA_WEEKS.map(function (week) {

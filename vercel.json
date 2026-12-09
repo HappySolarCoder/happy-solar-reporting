@@ -21,6 +21,10 @@
     },
     "api/meta_ads_warehouse_sync.py": {
       "maxDuration": 90
+    },
+    "api/analyst_mirror.py": {
+      "includeFiles": "api/**",
+      "maxDuration": 90
     }
   },
   "rewrites": [
@@ -53,6 +57,18 @@
     {
       "path": "/api/meta_ads_warehouse_sync",
       "schedule": "30 11 * * *"
+    },
+    {
+      "path": "/api/analyst_mirror",
+      "schedule": "15 13 * * *"
+    },
+    {
+      "path": "/api/analyst_mirror?collections=ghl_opportunities_v2,ghl_contacts_v2,ghl_opportunity_stage_history_v1,ghl_appointment_events_v2,ghl_call_logs_v1",
+      "schedule": "5 * * * *"
+    },
+    {
+      "path": "/api/analyst_mirror?collections=raydar_leads_v1,kixie_calls,monday_projects_v1&reconcile=1",
+      "schedule": "45 13 * * 0"
     }
   ]
 }

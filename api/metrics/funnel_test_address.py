@@ -184,12 +184,18 @@ def apply_named_fill_test_day(ga4: dict[str, Any] | None, fills: list[dict[str, 
     return out
 
 
-def label_lead_and_ga4_counts(doc: dict[str, Any], ga4_raw: dict[str, Any] | None, fills: list[dict[str, Any]] | None) -> dict[str, Any]:
+def label_lead_and_ga4_counts(doc: dict[str, Any], ga4_raw: dict[str, Any] | None, fills: list[dict[str, Any]] | None, ga4_adjusted: dict[str, Any] | None = None) -> dict[str, Any]:
     """Add ga4_form_submits (pure GA4) and leads_named_fills (server-side leads)."""
     raw = ga4_raw or {}
     est = _optional_int(raw.get("estimate_submit"))
     wix = _optional_int(raw.get("wix_form_submits"))
-    doc["ga4_form_submits"] = None if est is None and wix is None else (est or 0) + (wix or 0)
+    value = None if est is None and wix is None else (est or 0) + (wix or 0)
+    # Test-traffic lock: when every named fill that day is a test, the day is
+    # zeroed for GA4 too, so ga4_form_submits follows the zeroed completed_forms.
+    filters = ga4_adjusted.get("filters") if isinstance(ga4_adjusted, dict) else None
+    if isinstance(filters, dict) and filters.get("named_fill_zeroed") and value is not None:
+        value = _optional_int(ga4_adjusted.get("completed_forms")) or 0
+    doc["ga4_form_submits"] = value
     if fills is None:
         doc["leads_named_fills"] = None
     else:
@@ -296,7 +302,7 @@ def install(module):
         fills = fetch_named_fills(db, date_key)
         ga4 = apply_named_fill_test_day(ga4, fills)
         doc = module.build_daily_doc(date_key, ga4)
-        label_lead_and_ga4_counts(doc, ga4_raw, fills)
+        label_lead_and_ga4_counts(doc, ga4_raw, fills, ga4)
         db.collection(module.DAILY_COLLECTION).document(date_key).set(doc, merge=True)
         return {
             "wrote": True,

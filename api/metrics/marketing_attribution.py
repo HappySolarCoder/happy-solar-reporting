@@ -408,7 +408,7 @@ def merge_with_existing(docs: list[dict[str, Any]], existing: dict[str, dict[str
             for key in detail_keys:
                 if merged.get(key) in (None, "") and old.get(key) not in (None, ""):
                     merged[key] = old.get(key)
-        if old_is_earlier and old.get("opportunityId"):
+        if old.get("opportunityId") and (old_is_earlier or not merged.get("opportunityId")):
             merged["opportunityId"] = old.get("opportunityId")
         if merged.get("channel") != "paid_meta":
             merged["meta_campaign_id"] = merged["meta_adset_id"] = merged["meta_ad_id"] = None

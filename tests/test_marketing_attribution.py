@@ -174,5 +174,14 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(merged["opportunityId"], "OPP9")
 
 
+    def test_same_time_resync_keeps_stored_opportunity(self):
+        at = datetime(2026, 12, 1, 15, tzinfo=timezone.utc)
+        old = {"contactId": "O8", "first_lead_at": at, "lead_date_et": "2026-12-01", "channel": "organic_utm", "opportunityId": "OPP8"}
+        fills = [("f", {"date": "2026-12-01", "received_at": "2026-12-01T15:00:00Z", "ghlContactId": "O8", "utmSource": "google", "utmMedium": "organic"})]
+        docs, _ = attr.build_docs([], fills, {}, {}, NOW)
+        merged = attr.merge_with_existing(docs, {"O8": old})[0]
+        self.assertEqual(merged["opportunityId"], "OPP8")
+
+
 if __name__ == "__main__":
     unittest.main()

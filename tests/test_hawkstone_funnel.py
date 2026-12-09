@@ -318,7 +318,7 @@ class HawkstoneFunnelTests(unittest.TestCase):
         self.assertEqual(out["estimate_submit"], max(3, 1))
         self.assertEqual(out["completed_forms"], 3)
 
-    def test_live_named_fills_use_max_of_ga4_and_non_test_count(self):
+    def test_ga4_form_count_is_not_raised_to_live_named_fills(self):
         patch_path = ROOT / "api" / "metrics" / "funnel_test_address.py"
         pspec = importlib.util.spec_from_file_location("hs_funnel_test_address_live", patch_path)
         patch = importlib.util.module_from_spec(pspec)
@@ -363,8 +363,9 @@ class HawkstoneFunnelTests(unittest.TestCase):
             "dropped": {"test_address": 0},
         }
         out_31 = patch.apply_named_fill_test_day(ga4_zero, live_31)
-        self.assertEqual(out_31["estimate_submit"], max(0, 2))
-        self.assertEqual(out_31["completed_forms"], 2)
+        self.assertEqual(out_31["estimate_submit"], 0)
+        self.assertEqual(out_31["completed_forms"], 0)
+        self.assertEqual(out_31["filters"]["named_fills_live_count"], 2)
         self.assertTrue(out_31["filters"]["named_fill_counted"])
         self.assertFalse(out_31["filters"]["named_fill_zeroed"])
         out_28 = patch.apply_named_fill_test_day(
@@ -374,11 +375,11 @@ class HawkstoneFunnelTests(unittest.TestCase):
         self.assertEqual(out_28["completed_forms"], 0)
         self.assertTrue(out_28["filters"]["named_fill_zeroed"])
         out_01 = patch.apply_named_fill_test_day(ga4_zero, live_01)
-        self.assertEqual(out_01["estimate_submit"], 2)
-        self.assertEqual(out_01["completed_forms"], 2)
+        self.assertEqual(out_01["estimate_submit"], 0)
+        self.assertEqual(out_01["completed_forms"], 0)
         mixed = patch.apply_named_fill_test_day(ga4_zero, live_31 + tests)
-        self.assertEqual(mixed["estimate_submit"], 2)
-        self.assertEqual(mixed["completed_forms"], 2)
+        self.assertEqual(mixed["estimate_submit"], 0)
+        self.assertEqual(mixed["completed_forms"], 0)
         self.assertEqual(mixed["filters"]["named_fills_live_count"], 2)
         self.assertNotEqual(mixed["completed_forms"], 6)
         higher_ga4 = patch.apply_named_fill_test_day(
@@ -391,8 +392,11 @@ class HawkstoneFunnelTests(unittest.TestCase):
             {"ga4": "ok", "estimate_submit": 0, "wix_form_submits": 1, "completed_forms": 1},
             live_01,
         )
-        self.assertEqual(wix_day["estimate_submit"], 2)
-        self.assertEqual(wix_day["completed_forms"], 2 + 1)
+        self.assertEqual(wix_day["estimate_submit"], 0)
+        self.assertEqual(wix_day["completed_forms"], 1)
+        labeled = patch.label_lead_and_ga4_counts({}, {"estimate_submit": 0, "wix_form_submits": 1}, live_01)
+        self.assertEqual(labeled["ga4_form_submits"], 1)
+        self.assertEqual(labeled["leads_named_fills"], 2)
         self.assertEqual(len(patch.live_named_fills(live_31 + tests + live_01)), 4)
 
     def test_aug21_sep03_window_is_four_live_not_six(self):
@@ -427,7 +431,7 @@ class HawkstoneFunnelTests(unittest.TestCase):
             out = patch.apply_named_fill_test_day(ga4, by_date.get(key, []))
             if key == "2026-08-28":
                 day_28 = out
-            total += int(out.get("completed_forms") or 0)
+            total += len(patch.live_named_fills(by_date.get(key, [])))
             day += timedelta(days=1)
         self.assertEqual(day_28["estimate_submit"], 0)
         self.assertEqual(day_28["completed_forms"], 0)

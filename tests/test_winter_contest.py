@@ -51,7 +51,6 @@ OTHER_KEYS = (
     "sale_cancellation_report",
     "bot_kpi_scorecard",
     "settings",
-    "empower_portal",
     "winter_contest",
     "christmas_contest",
 )
@@ -79,6 +78,7 @@ UNCHANGED_GROUPS = {
     "PROJECT MANAGEMENT": (
         "momentum_pipeline",
         "hold_cancelled",
+        "empower_portal",
     ),
     "INBOUND": (
         "ads_dashboard",
@@ -172,7 +172,8 @@ class NavTests(unittest.TestCase):
         self.assertEqual(tuple(key for key, _title, _href in other), OTHER_KEYS)
         self.assertIn(ENTRY, other)
         titles = {title for _key, title, _href in other}
-        self.assertTrue({"Sale Cancellations", "Bot KPI Scorecard", "Admin Settings", "EmPower+ Portal", "Winter Contest"} <= titles)
+        self.assertTrue({"Sale Cancellations", "Bot KPI Scorecard", "Admin Settings", "Winter Contest"} <= titles)
+        self.assertNotIn("EmPower+ Portal", titles)
         embed_labels = [label for label, _slug, _keys in nav.EMBED_MENUS]
         self.assertEqual(embed_labels, ["Company", "Sales", "Lead Gen", "Proj. Man.", "Contests", "Other"])
         other_embed = next(keys for label, _slug, keys in nav.EMBED_MENUS if label == "Other")

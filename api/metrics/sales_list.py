@@ -8,8 +8,10 @@ does not change locked stage IDs or the Sold Date field, and does not write to G
 
 Dashboard overlays (notes, email, phone, WC, ASI Tyler) live in Firestore
 named DB happy-solar, collection sales_list_notes_v1, keyed by contactId.
-GHL Appointment Notes stay read-only. Email/phone/WC fall back to the sales
-row until an overlay is saved. ASI Tyler is blank until a Yes or No is saved.
+Welcome call attempts are appended on that same document as welcomeCalls
+so the list load stays one batched read. GHL Appointment Notes stay
+read-only. Email/phone/WC fall back to the sales row until an overlay is
+saved. ASI Tyler is blank until a Yes or No is saved.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import calendar
 import json
 import os
 import sys
+import uuid
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -53,6 +56,9 @@ SEARCH_FIELDS: tuple[str, ...] = (
     "dashboardNote",
     "wc",
     "asiTyler",
+    "welcomeCallOutcome",
+    "welcomeCallRisk",
+    "welcomeCallBy",
 )
 
 INSTALLER_TABS: tuple[tuple[str, str], ...] = (
@@ -102,13 +108,40 @@ INSTALLER_ALIASES: dict[str, frozenset[str]] = {
 # Date sold stays first. Evan: client name 2nd, installer 3rd. Remaining
 # Essential-tab fields keep their prior relative order, plus dashboard notes.
 _ESSENTIAL_LABELS = {key: label for key, label in ESSENTIAL_COLUMNS}
-_EXTRA_LABELS = {"dashboardNote": "Dashboard notes", "asiTyler": "ASI Tyler", "saleType": "Sale Type"}
+_EXTRA_LABELS = {
+    "dashboardNote": "Dashboard notes",
+    "asiTyler": "ASI Tyler",
+    "saleType": "Sale Type",
+    "welcomeCall": "Welcome Call",
+}
 ASI_TYLER_VALUES = ("", "Yes", "No")
 WC_MAX_LENGTH = 200
+WELCOME_CALL_OUTCOMES: tuple[str, ...] = (
+    "Completed",
+    "No Answer - Attempt 1",
+    "No Answer - Attempt 2",
+    "No Answer - Attempt 3",
+)
+WELCOME_CALL_RISKS: tuple[str, ...] = (
+    "Low risk",
+    "Medium risk",
+    "High risk",
+)
+WELCOME_CALL_NOTES_MAX = 4000
+WELCOME_CALL_LOGGED_BY_MAX = 80
+WELCOME_CALL_ENTRY_KEYS: tuple[str, ...] = (
+    "id",
+    "loggedBy",
+    "loggedAt",
+    "outcome",
+    "notes",
+    "risk",
+)
 SALES_LIST_COLUMN_KEYS: tuple[str, ...] = (
     "submissionDate",
     "client",
     "installer",
+    "welcomeCall",
     "financeType",
     "saleType",
     "salesperson",
@@ -436,7 +469,129 @@ def stored_asi_tyler(value: Any) -> str:
         return ""
 
 
-def normalize_overlays(notes_by_contact: dict[str, Any] | None) -> dict[str, dict[str, str]]:
+def _choice_text(value: Any) -> str:
+    if isinstance(value, (dict, list)):
+        return ""
+    return compact_text(value).replace("–", "-").replace("—", "-")
+
+
+def match_welcome_choice(value: Any, choices: tuple[str, ...]) -> str:
+    folded = _choice_text(value).casefold()
+    if not folded:
+        return ""
+    for choice in choices:
+        if folded == choice.casefold():
+            return choice
+    aliases = {
+        "low": "Low risk",
+        "medium": "Medium risk",
+        "high": "High risk",
+    }
+    if choices is WELCOME_CALL_RISKS:
+        return aliases.get(folded, "")
+    return ""
+
+
+def normalize_welcome_outcome(value: Any) -> str:
+    if isinstance(value, (dict, list)):
+        raise ValueError("outcome must be a welcome call outcome")
+    outcome = match_welcome_choice(value, WELCOME_CALL_OUTCOMES)
+    if not outcome:
+        allowed = ", ".join(WELCOME_CALL_OUTCOMES)
+        raise ValueError(f"outcome must be one of: {allowed}")
+    return outcome
+
+
+def normalize_welcome_risk(value: Any) -> str:
+    if isinstance(value, (dict, list)):
+        raise ValueError("risk must be a cancel sentiment")
+    risk = match_welcome_choice(value, WELCOME_CALL_RISKS)
+    if not risk:
+        allowed = ", ".join(WELCOME_CALL_RISKS)
+        raise ValueError(f"risk must be one of: {allowed}")
+    return risk
+
+
+def normalize_welcome_notes(value: Any) -> str:
+    if isinstance(value, (dict, list)):
+        raise ValueError("notes must be text")
+    if value is None:
+        return ""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(text) > WELCOME_CALL_NOTES_MAX:
+        raise ValueError("notes must be 4000 characters or fewer")
+    return text
+
+
+def normalize_logged_by(value: Any) -> str:
+    if isinstance(value, (dict, list)):
+        raise ValueError("loggedBy must be text")
+    text = compact_text(value)
+    if not text:
+        raise ValueError("loggedBy is required")
+    if len(text) > WELCOME_CALL_LOGGED_BY_MAX:
+        raise ValueError("loggedBy must be 80 characters or fewer")
+    return text
+
+
+def _welcome_entry_id(value: Any) -> str:
+    text = compact_text(value)
+    if text and len(text) <= 64 and all(ch.isalnum() or ch in "-_" for ch in text):
+        return text
+    return ""
+
+
+def stored_welcome_calls(value: Any) -> list[dict[str, str]]:
+    """Read path: drop entries that are not a known outcome and risk."""
+    if not isinstance(value, list):
+        return []
+    calls: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        outcome = match_welcome_choice(item.get("outcome"), WELCOME_CALL_OUTCOMES)
+        risk = match_welcome_choice(item.get("risk"), WELCOME_CALL_RISKS)
+        if not outcome or not risk:
+            continue
+        notes = item.get("notes")
+        if isinstance(notes, (dict, list)) or notes is None:
+            notes_text = ""
+        else:
+            notes_text = str(notes).replace("\r\n", "\n").replace("\r", "\n").strip()
+        if len(notes_text) > WELCOME_CALL_NOTES_MAX:
+            notes_text = notes_text[:WELCOME_CALL_NOTES_MAX]
+        calls.append(
+            {
+                "id": _welcome_entry_id(item.get("id")),
+                "loggedBy": compact_text(item.get("loggedBy"))[:WELCOME_CALL_LOGGED_BY_MAX],
+                "loggedAt": compact_text(item.get("loggedAt"))[:40],
+                "outcome": outcome,
+                "notes": notes_text,
+                "risk": risk,
+            }
+        )
+    return calls
+
+
+def latest_welcome_call(calls: Any) -> dict[str, str] | None:
+    stored = calls if isinstance(calls, list) else stored_welcome_calls(calls)
+    if not stored:
+        return None
+    latest = stored[-1]
+    return latest if isinstance(latest, dict) else None
+
+
+def apply_welcome_call_fields(row: dict[str, Any], calls: Any) -> None:
+    stored = stored_welcome_calls(calls)
+    latest = latest_welcome_call(stored) or {}
+    row["welcomeCalls"] = stored
+    row["welcomeCallOutcome"] = latest.get("outcome", "")
+    row["welcomeCallRisk"] = latest.get("risk", "")
+    row["welcomeCallAt"] = latest.get("loggedAt", "")
+    row["welcomeCallBy"] = latest.get("loggedBy", "")
+
+
+def normalize_overlays(notes_by_contact: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     """Accept legacy {contactId: note} maps or full overlay objects."""
     overlays: dict[str, dict[str, str]] = {}
     for raw_id, value in (notes_by_contact or {}).items():
@@ -453,6 +608,8 @@ def normalize_overlays(notes_by_contact: dict[str, Any] | None) -> dict[str, dic
                 overlay["wc"] = overlay_text(value.get("wc"))
             if "asiTyler" in value:
                 overlay["asiTyler"] = stored_asi_tyler(value.get("asiTyler"))
+            if "welcomeCalls" in value:
+                overlay["welcomeCalls"] = stored_welcome_calls(value.get("welcomeCalls"))
             overlays[contact_id] = overlay
         else:
             overlays[contact_id] = {"note": overlay_text(value)}
@@ -484,11 +641,12 @@ def merge_contact_overlays(
         if "wc" in overlay:
             item["wc"] = overlay["wc"]
         item["asiTyler"] = overlay.get("asiTyler", item.get("asiTyler") or "")
+        apply_welcome_call_fields(item, overlay.get("welcomeCalls"))
         merged.append(item)
     return merged
 
 
-def _overlay_from_snap(snap: Any) -> tuple[str, dict[str, str]] | None:
+def _overlay_from_snap(snap: Any) -> tuple[str, dict[str, Any]] | None:
     if snap is None or not getattr(snap, "exists", False):
         return None
     data = snap.to_dict() if hasattr(snap, "to_dict") else None
@@ -505,10 +663,11 @@ def _overlay_from_snap(snap: Any) -> tuple[str, dict[str, str]] | None:
         overlay["wc"] = overlay_text(data.get("wc"))
     if "asiTyler" in data:
         overlay["asiTyler"] = stored_asi_tyler(data.get("asiTyler"))
+    overlay["welcomeCalls"] = stored_welcome_calls(data.get("welcomeCalls"))
     return contact_id, overlay
 
 
-def load_overlays_by_contact_ids(db: Any, contact_ids: Iterable[Any]) -> dict[str, dict[str, str]]:
+def load_overlays_by_contact_ids(db: Any, contact_ids: Iterable[Any]) -> dict[str, dict[str, Any]]:
     ids = [compact_text(cid) for cid in contact_ids]
     unique_ids = [cid for cid in dict.fromkeys(ids) if cid]
     overlays: dict[str, dict[str, str]] = {}
@@ -579,6 +738,58 @@ def upsert_sales_list_note(db: Any, *, contact_id: Any, note: Any) -> dict[str, 
     return upsert_sales_list_overlay(db, contact_id=contact_id, note=note)
 
 
+def append_welcome_call(
+    db: Any,
+    *,
+    contact_id: Any,
+    outcome: Any,
+    risk: Any,
+    logged_by: Any,
+    notes: Any = "",
+    logged_at: str | None = None,
+) -> dict[str, Any]:
+    """Append one welcome-call log entry. Does not write to GHL.
+
+    History stays on sales_list_notes_v1/{contactId}.welcomeCalls, oldest
+    first. Other overlay fields are left unchanged.
+    """
+    cid = compact_text(contact_id)
+    if not cid:
+        raise ValueError("contactId is required")
+    when = compact_text(logged_at) if logged_at is not None else ""
+    if not when:
+        when = datetime.utcnow().isoformat() + "Z"
+    entry = {
+        "id": uuid.uuid4().hex,
+        "loggedBy": normalize_logged_by(logged_by),
+        "loggedAt": when,
+        "outcome": normalize_welcome_outcome(outcome),
+        "notes": normalize_welcome_notes(notes),
+        "risk": normalize_welcome_risk(risk),
+    }
+    ref = db.collection(NOTES_COLLECTION).document(cid)
+    snap = ref.get()
+    existing: list[dict[str, str]] = []
+    if snap is not None and getattr(snap, "exists", False):
+        data = snap.to_dict() if hasattr(snap, "to_dict") else None
+        data = data if isinstance(data, dict) else {}
+        existing = stored_welcome_calls(data.get("welcomeCalls"))
+    existing.append(entry)
+    ref.set(
+        {
+            "contactId": cid,
+            "updated_at": when,
+            "welcomeCalls": existing,
+        },
+        merge=True,
+    )
+    return {
+        "contactId": cid,
+        "welcomeCalls": existing,
+        "latest": entry,
+    }
+
+
 def digits_only(value: Any) -> str:
     return "".join(ch for ch in str(value or "") if ch.isdigit())
 
@@ -590,6 +801,15 @@ def row_matches_search(row: dict[str, Any] | None, query: Any) -> bool:
     item = row if isinstance(row, dict) else {}
     for field in SEARCH_FIELDS:
         if q in compact_text(item.get(field)).casefold():
+            return True
+    for call in item.get("welcomeCalls") or []:
+        if not isinstance(call, dict):
+            continue
+        blob = " ".join(
+            compact_text(call.get(key))
+            for key in ("outcome", "risk", "loggedBy", "notes")
+        )
+        if q in blob.casefold():
             return True
     q_digits = digits_only(query)
     if len(q_digits) >= 4 and q_digits in digits_only(item.get("phone")):
@@ -751,6 +971,17 @@ def compute_sales_list(
                 "ghl_writeback": False,
                 "fields": ["note", "email", "phone", "wc", "asiTyler"],
             },
+            "welcome_calls": {
+                "collection": NOTES_COLLECTION,
+                "database": "happy-solar",
+                "key": "contactId",
+                "field": "welcomeCalls",
+                "order": "oldest_first",
+                "ghl_writeback": False,
+                "entry": list(WELCOME_CALL_ENTRY_KEYS),
+                "outcomes": list(WELCOME_CALL_OUTCOMES),
+                "risks": list(WELCOME_CALL_RISKS),
+            },
             "fields": {
                 **((base.get("contract") or {}).get("fields") or {}),
                 "notes": ((base.get("contract") or {}).get("fields") or {}).get(
@@ -758,6 +989,10 @@ def compute_sales_list(
                     "ghl_contacts_v2.customFields[Q2NUde7fCBQWp7GU76ca] Appointment Notes only",
                 ),
                 "dashboardNote": f"firestore {NOTES_COLLECTION}/{{contactId}}.note (dashboard only; never GHL)",
+                "welcomeCall": (
+                    f"latest firestore {NOTES_COLLECTION}/{{contactId}}.welcomeCalls entry; "
+                    "outcome and cancel sentiment. History is welcomeCalls, oldest first"
+                ),
                 "email": (
                     "ghl_contacts_v2.email, overlaid by "
                     f"firestore {NOTES_COLLECTION}/{{contactId}}.email when set"

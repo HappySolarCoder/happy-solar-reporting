@@ -4,8 +4,10 @@
 
 Sales List dashboard: Essential / Momentum / 3rd Roc / All on the locked
 Sales grain. Dashboard notes, email, phone, WC, and ASI Tyler persist in
-Firestore sales_list_notes_v1. Data: /api/metrics/sales_list. Overlay write:
-POST /api/metrics/sales_list_notes.
+Firestore sales_list_notes_v1. Welcome call logs append on that same
+document. Data: /api/metrics/sales_list. Overlay write:
+POST /api/metrics/sales_list_notes. Welcome call write:
+POST /api/metrics/sales_list_welcome_calls.
 """
 
 from __future__ import annotations
@@ -140,6 +142,41 @@ __DASHBOARD_NAV_CSS__
     a.clientlink { color:#0a7a34; font-weight:800; text-decoration:none; }
     a.clientlink:hover { text-decoration:underline; }
     .jsonlink { color:#0a7a34; font-weight:800; text-decoration:none; }
+    td.welcome-call { min-width:168px; }
+    .wc-badge { display:inline-block; margin:0 4px 6px 0; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:800; line-height:1.4; white-space:nowrap; }
+    .wc-needs { background:#f3f4f6; color:#4b5563; }
+    .wc-outcome { background:#e8f1fe; color:#1d4ed8; }
+    .wc-risk-low { background:#dcfce7; color:#0a7a34; }
+    .wc-risk-med { background:#fef3c7; color:#92400e; }
+    .wc-risk-high { background:#fee2e2; color:#b91c1c; }
+    button.welcome-btn { display:inline-flex; background:#fff; color:#0a7a34; border-color:rgba(0,200,83,.45); font-weight:800; padding:6px 10px; }
+    .welcome-backdrop { display:none; position:fixed; inset:0; background:rgba(17,24,39,.45); z-index:10000; align-items:flex-start; justify-content:center; padding:40px 16px; overflow:auto; }
+    .welcome-backdrop.open { display:flex; }
+    .welcome-card { background:#fff; border-radius:14px; border:1px solid var(--border); max-width:560px; width:100%; padding:18px 20px; box-shadow:0 12px 40px rgba(17,24,39,.18); }
+    .welcome-card h2 { margin:0; font-size:18px; color:#1a2b4a; }
+    .welcome-customer { margin:6px 0 0; font-size:14px; font-weight:800; }
+    .welcome-card label { display:block; font-size:12px; font-weight:800; color:var(--muted); margin-top:12px; }
+    .welcome-card select, .welcome-card textarea, .welcome-card input { width:100%; box-sizing:border-box; margin-top:4px; }
+    .welcome-card textarea { min-height:96px; resize:vertical; font-family:inherit; }
+    .welcome-history { margin-top:16px; border-top:1px solid var(--border); padding-top:10px; }
+    .welcome-history h3 { margin:0 0 6px; font-size:13px; color:var(--muted); }
+    .welcome-entry { padding:8px 0; border-bottom:1px solid var(--border); font-size:13px; }
+    .welcome-entry .when { color:var(--muted2); font-size:11px; }
+    .welcome-actions { display:flex; gap:8px; margin-top:14px; align-items:center; flex-wrap:wrap; }
+    button.welcome-cancel { background:#fff; color:#1f2937; border-color:var(--border); font-weight:800; }
+    button:disabled { opacity:.6; cursor:progress; }
+    body.oc-root .welcome-card { background:#0d293f; color:#f1f6ff; border-color:#2b4e66; }
+    body.oc-root .welcome-card h2,
+    body.oc-root .welcome-customer { color:#f1f6ff; }
+    body.oc-root .welcome-card label,
+    body.oc-root .welcome-history h3,
+    body.oc-root .welcome-entry .when { color:#91abc0; }
+    body.oc-root .welcome-entry { color:#d5e3ec; border-bottom-color:#1b384c; }
+    body.oc-root .welcome-history { border-top-color:#1b384c; }
+    body.oc-root .welcome-card textarea,
+    body.oc-root .welcome-card input,
+    body.oc-root .welcome-card select { background:#091e30; color:#f1f6ff; border-color:#29485e; }
+    body.oc-root button.welcome-cancel { background:#0c3045; color:#f1f6ff; border-color:#36657a; }
     @media (max-width:980px) { .span-3,.span-12 { grid-column:span 12; } }
     @media (max-width:640px) { .wrap { padding:12px; } .topbar { padding:12px; } .title { font-size:20px; } .kpi { font-size:34px; } }
   </style>
@@ -149,7 +186,7 @@ __DASHBOARD_NAV_CSS__
     <div class="topbar">
       <div>
         <div class="title">Sales List</div>
-        <div class="subtitle">Live GHL sales board for Essential, Momentum, and 3rd Roc. Defaults to all-time sales and All installers. Grain matches locked Sales / Essential Sales (distinct contact, Sold / Sale Cancelled). Dashboard notes, email, phone, WC, and ASI Tyler save to Firestore only — GHL appointment notes stay read-only.</div>
+        <div class="subtitle">Live GHL sales board for Essential, Momentum, and 3rd Roc. Defaults to all-time sales and All installers. Grain matches locked Sales / Essential Sales (distinct contact, Sold / Sale Cancelled). Dashboard notes, email, phone, WC, ASI Tyler, and welcome call logs save to Firestore only — GHL appointment notes stay read-only.</div>
         <div class="accentline"></div>
 __DASHBOARD_NAV_HTML__
       </div>
@@ -190,7 +227,7 @@ __DASHBOARD_NAV_HTML__
       <div class="card span-12">
         <div class="card-title">Sales list</div>
         <div class="table-toolbar">
-          <div class="meta">Essential-tab columns plus editable WC, email, phone, ASI Tyler, and Dashboard notes. <a class="jsonlink" id="jsonLink" href="#">JSON</a></div>
+          <div class="meta">Essential-tab columns plus welcome call status, editable WC, email, phone, ASI Tyler, and Dashboard notes. <a class="jsonlink" id="jsonLink" href="#">JSON</a></div>
           <div class="filters">
             <div class="filter"><div class="filter-label">Search</div>
               <input type="search" id="searchBox" class="searchbox" placeholder="Name, address, email, phone…" autocomplete="off" />
@@ -202,6 +239,46 @@ __DASHBOARD_NAV_HTML__
         </div>
         <div class="tableWrap"><table id="salesTable"></table></div>
       </div>
+    </div>
+  </div>
+  <div id="welcomePanel" class="welcome-backdrop" aria-hidden="true">
+    <div class="welcome-card" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+      <h2 id="welcomeTitle">Welcome call</h2>
+      <p id="welcomeCustomer" class="welcome-customer"></p>
+      <form id="welcomeForm">
+        <label for="welcomeOutcome">Outcome
+          <select id="welcomeOutcome" required>
+            <option value="">Select outcome…</option>
+            <option>Completed</option>
+            <option>No Answer - Attempt 1</option>
+            <option>No Answer - Attempt 2</option>
+            <option>No Answer - Attempt 3</option>
+          </select>
+        </label>
+        <label for="welcomeNotes">Notes
+          <textarea id="welcomeNotes" maxlength="4000" placeholder="What happened on the call"></textarea>
+        </label>
+        <label for="welcomeRisk">Cancel sentiment
+          <select id="welcomeRisk" required>
+            <option value="">Select risk…</option>
+            <option>Low risk</option>
+            <option>Medium risk</option>
+            <option>High risk</option>
+          </select>
+        </label>
+        <label for="welcomeLoggedBy">Logged by
+          <input id="welcomeLoggedBy" maxlength="80" required autocomplete="name" placeholder="Your name" />
+        </label>
+        <div class="welcome-history">
+          <h3>Call history</h3>
+          <div id="welcomeHistory"></div>
+        </div>
+        <div class="welcome-actions">
+          <button type="submit" id="welcomeSave">Save welcome call</button>
+          <button type="button" class="welcome-cancel" id="welcomeCancel">Cancel</button>
+          <span id="welcomeStatus" class="note-status"></span>
+        </div>
+      </form>
     </div>
   </div>
   <a href="/api/settings#secret-lab" title="Secret Lab" aria-label="Secret Lab" style="position:fixed; right:12px; bottom:10px; z-index:9999; width:34px; height:34px; display:flex; align-items:center; justify-content:center; border-radius:999px; border:1px solid #d1d5db; background:rgba(255,255,255,.38); color:#475569; text-decoration:none; font-size:16px; backdrop-filter: blur(2px); opacity:.35;">🧪</a>
@@ -293,11 +370,21 @@ function ghlContactHref(row) {
   }
   return '';
 }
+function welcomeBlob(row) {
+  var parts = [row.welcomeCallOutcome, row.welcomeCallRisk, row.welcomeCallBy];
+  var calls = row.welcomeCalls || [];
+  for (var i = 0; i < calls.length; i++) {
+    var call = calls[i] || {};
+    parts.push(call.outcome, call.risk, call.loggedBy, call.notes);
+  }
+  return parts.join(' ');
+}
 function identityBlob(row) {
   return [
     row.client, row.address, row.email, row.phone,
     row.salesperson, row.installer, row.contactId,
-    row.notes, row.dashboardNote, row.wc, row.asiTyler, row.saleType
+    row.notes, row.dashboardNote, row.wc, row.asiTyler, row.saleType,
+    welcomeBlob(row)
   ].join(' ').toLowerCase();
 }
 function rowMatchesSearch(row, q) {
@@ -326,8 +413,15 @@ function markSort() {
   btn.setAttribute('aria-pressed', sortDesc ? 'true' : 'false');
 }
 function renderVisible() {
+  var wrap = document.querySelector('.tableWrap');
+  var top = wrap ? wrap.scrollTop : 0;
+  var left = wrap ? wrap.scrollLeft : 0;
   var rows = visibleRows();
   renderTable(document.getElementById('salesTable'), allColumns, rows);
+  if (wrap) {
+    wrap.scrollTop = top;
+    wrap.scrollLeft = left;
+  }
   document.getElementById('rowCount').textContent = String(rows.length);
   var suffix = searchQuery ? (' · search "' + searchQuery + '"') : '';
   document.getElementById('rowMeta').textContent = 'Locked grain ' + String(grainResult) + ' · filtered ' + String(tabRowCount) + ' · showing ' + String(rows.length) + suffix;
@@ -390,6 +484,23 @@ function renderTable(el, columns, rows) {
             html += esc(r.asiTyler);
           }
           html += '</td>';
+        } else if (c.key === 'welcomeCall') {
+          html += '<td class="welcome-call">';
+          if (cid) {
+            if (r.welcomeCallOutcome) {
+              html += '<span class="wc-badge wc-outcome">' + esc(r.welcomeCallOutcome) + '</span>';
+            } else {
+              html += '<span class="wc-badge wc-needs">Needs call</span>';
+            }
+            if (r.welcomeCallRisk) {
+              var riskClass = 'wc-risk-low';
+              if (r.welcomeCallRisk === 'High risk') riskClass = 'wc-risk-high';
+              else if (r.welcomeCallRisk === 'Medium risk') riskClass = 'wc-risk-med';
+              html += '<span class="wc-badge ' + riskClass + '">' + esc(r.welcomeCallRisk) + '</span>';
+            }
+            html += '<button type="button" class="welcome-btn" data-contact="' + esc(cid) + '">Welcome Call</button>';
+          }
+          html += '</td>';
         } else if (c.key === 'saleType') {
           html += '<td>' + (r.saleType ? esc(r.saleType) : '&mdash;') + '</td>';
         } else {
@@ -409,6 +520,11 @@ function renderTable(el, columns, rows) {
       renderVisible();
     });
   }
+  el.querySelectorAll('button.welcome-btn').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      openWelcome(btn.getAttribute('data-contact') || '');
+    });
+  });
   el.querySelectorAll('textarea.dash-note, input.dash-field, select.dash-field').forEach(function(field) {
     field.addEventListener('blur', function() {
       if (field.tagName === 'SELECT') return;
@@ -470,6 +586,126 @@ async function saveField(el) {
 async function saveNote(area) {
   if (!area.getAttribute('data-field')) area.setAttribute('data-field', 'note');
   return saveField(area);
+}
+var welcomeContactId = '';
+function rowByContact(contactId) {
+  for (var i = 0; i < allRows.length; i++) {
+    if (String(allRows[i].contactId || '') === String(contactId)) return allRows[i];
+  }
+  return null;
+}
+function setWelcomeStatus(text, kind) {
+  var el = document.getElementById('welcomeStatus');
+  el.textContent = text;
+  el.className = 'note-status' + (kind ? ' ' + kind : '');
+}
+function riskBadgeClass(risk) {
+  if (risk === 'High risk') return 'wc-risk-high';
+  if (risk === 'Medium risk') return 'wc-risk-med';
+  if (risk === 'Low risk') return 'wc-risk-low';
+  return 'wc-needs';
+}
+function renderWelcomeHistory(calls) {
+  var el = document.getElementById('welcomeHistory');
+  if (!calls || !calls.length) {
+    el.innerHTML = '<div class="meta">No welcome calls yet.</div>';
+    return;
+  }
+  var html = '';
+  calls.forEach(function(call, index) {
+    var when = String(call.loggedAt || '').replace('T', ' ').replace('Z', ' UTC');
+    html += '<div class="welcome-entry">';
+    html += '<div><span class="wc-badge wc-outcome">' + esc(call.outcome) + '</span>';
+    html += '<span class="wc-badge ' + riskBadgeClass(call.risk) + '">' + esc(call.risk) + '</span></div>';
+    html += '<div class="when">' + esc(String(index + 1) + '. ' + (call.loggedBy || 'Unknown') + (when ? ' · ' + when : '')) + '</div>';
+    if (call.notes) html += '<div>' + esc(call.notes) + '</div>';
+    html += '</div>';
+  });
+  el.innerHTML = html;
+}
+function applyWelcome(contactId, data) {
+  var calls = data.welcomeCalls || [];
+  var latest = data.latest || null;
+  allRows.forEach(function(row) {
+    if (String(row.contactId || '') !== String(contactId)) return;
+    row.welcomeCalls = calls;
+    row.welcomeCallOutcome = latest ? (latest.outcome || '') : (calls.length ? (calls[calls.length - 1].outcome || '') : '');
+    row.welcomeCallRisk = latest ? (latest.risk || '') : (calls.length ? (calls[calls.length - 1].risk || '') : '');
+    row.welcomeCallAt = latest ? (latest.loggedAt || '') : (calls.length ? (calls[calls.length - 1].loggedAt || '') : '');
+    row.welcomeCallBy = latest ? (latest.loggedBy || '') : (calls.length ? (calls[calls.length - 1].loggedBy || '') : '');
+  });
+  renderVisible();
+}
+function closeWelcome() {
+  welcomeContactId = '';
+  var panel = document.getElementById('welcomePanel');
+  panel.classList.remove('open');
+  panel.setAttribute('aria-hidden', 'true');
+  setWelcomeStatus('', '');
+}
+async function openWelcome(contactId) {
+  var row = rowByContact(contactId);
+  if (!row) return;
+  welcomeContactId = contactId;
+  document.getElementById('welcomeCustomer').textContent = row.client || 'Customer';
+  document.getElementById('welcomeOutcome').value = '';
+  document.getElementById('welcomeNotes').value = '';
+  document.getElementById('welcomeRisk').value = '';
+  setWelcomeStatus('', '');
+  var panel = document.getElementById('welcomePanel');
+  panel.classList.add('open');
+  panel.setAttribute('aria-hidden', 'false');
+  renderWelcomeHistory(row.welcomeCalls || []);
+  document.getElementById('welcomeOutcome').focus();
+  try {
+    var res = await fetch('/api/metrics/sales_list_welcome_calls?contactId=' + encodeURIComponent(contactId));
+    var data = {};
+    try { data = await res.json(); } catch (_err) { data = {}; }
+    if (!res.ok || data.ok === false || welcomeContactId !== contactId) return;
+    applyWelcome(contactId, data);
+    renderWelcomeHistory(data.welcomeCalls || []);
+  } catch (_err) {}
+}
+async function saveWelcome() {
+  var contactId = welcomeContactId;
+  if (!contactId) return;
+  var outcome = document.getElementById('welcomeOutcome').value;
+  var notes = document.getElementById('welcomeNotes').value;
+  var risk = document.getElementById('welcomeRisk').value;
+  var loggedBy = document.getElementById('welcomeLoggedBy').value;
+  var saveBtn = document.getElementById('welcomeSave');
+  saveBtn.disabled = true;
+  setWelcomeStatus('Saving…', '');
+  try {
+    var res = await fetch('/api/metrics/sales_list_welcome_calls', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contactId: contactId,
+        outcome: outcome,
+        notes: notes,
+        risk: risk,
+        loggedBy: loggedBy
+      })
+    });
+    var data = {};
+    try { data = await res.json(); } catch (_err) { data = {}; }
+    if (!res.ok || data.ok === false) {
+      setWelcomeStatus(data.error || 'Save failed', 'err');
+      return;
+    }
+    try { localStorage.setItem('salesListWelcomeLoggedBy', loggedBy); } catch (_err) {}
+    applyWelcome(contactId, data);
+    document.getElementById('welcomeOutcome').value = '';
+    document.getElementById('welcomeNotes').value = '';
+    document.getElementById('welcomeRisk').value = '';
+    renderWelcomeHistory(data.welcomeCalls || []);
+    setWelcomeStatus('Saved', 'ok');
+  } catch (_err) {
+    setWelcomeStatus('Save failed', 'err');
+  } finally {
+    saveBtn.disabled = false;
+  }
 }
 async function load() {
   try {
@@ -551,6 +787,21 @@ monthSel.addEventListener('change', function() {
   markTabs();
   load();
 });
+document.getElementById('welcomeForm').addEventListener('submit', function(ev) {
+  ev.preventDefault();
+  saveWelcome();
+});
+document.getElementById('welcomeCancel').addEventListener('click', closeWelcome);
+document.getElementById('welcomePanel').addEventListener('click', function(ev) {
+  if (ev.target.id === 'welcomePanel') closeWelcome();
+});
+document.addEventListener('keydown', function(ev) {
+  if (ev.key === 'Escape') closeWelcome();
+});
+try {
+  var remembered = localStorage.getItem('salesListWelcomeLoggedBy') || '';
+  if (remembered) document.getElementById('welcomeLoggedBy').value = remembered;
+} catch (_err) {}
 markTabs();
 load();
 </script>

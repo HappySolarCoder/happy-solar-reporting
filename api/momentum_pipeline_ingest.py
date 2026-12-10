@@ -245,6 +245,13 @@ class handler(BaseHTTPRequestHandler):
         if not cron_authorized(self.headers):
             write_json(self, 401, {"ok": False, "error": "unauthorized"})
             return
+        import momentum_gmail
+
+        if momentum_gmail.missing_env():
+            # Gmail polling is retired: the daily report is POSTed to this
+            # endpoint instead. Skip cleanly so the cron never returns 500.
+            write_json(self, 200, {"ok": True, "skipped": "gmail not configured"})
+            return
         dry = (parse_qs(urlparse(self.path).query).get("dry_run", [""])[0] or "") in ("1", "true")
         try:
             result = poll_gmail(get_db(), dry_run=dry)

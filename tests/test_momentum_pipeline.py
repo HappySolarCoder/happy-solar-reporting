@@ -311,6 +311,57 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(out["error"], "missing_env")
         self.assertIn("MOMENTUM_GMAIL_REFRESH_TOKEN", out["missing"])
 
+    def _cron_get(self, env):
+        class Req(ingest_mod.handler):
+            def __init__(self):
+                self.path = "/api/momentum_pipeline_ingest"
+                self.headers = {"Authorization": "Bearer " + "c" * 24}
+                self.wfile = io.BytesIO()
+                self.status = None
+
+            def send_response(self, code, message=None):
+                self.status = code
+
+            def send_header(self, *a):
+                pass
+
+            def end_headers(self):
+                pass
+
+        req = Req()
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+            ingest_mod, "get_db", side_effect=AssertionError("cron must not open the DB when Gmail is unset")
+        ):
+            req.do_GET()
+        return req.status, json.loads(req.wfile.getvalue().decode("utf-8"))
+
+    def test_cron_without_gmail_env_skips_with_200(self):
+        status, body = self._cron_get({"CRON_SECRET": "c" * 24})
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"ok": True, "skipped": "gmail not configured"})
+
+    def test_cron_without_gmail_env_still_needs_cron_secret(self):
+        class Req(ingest_mod.handler):
+            def __init__(self):
+                self.path = "/api/momentum_pipeline_ingest"
+                self.headers = {}
+                self.wfile = io.BytesIO()
+                self.status = None
+
+            def send_response(self, code, message=None):
+                self.status = code
+
+            def send_header(self, *a):
+                pass
+
+            def end_headers(self):
+                pass
+
+        req = Req()
+        with mock.patch.dict(os.environ, {"CRON_SECRET": "c" * 24}, clear=True):
+            req.do_GET()
+        self.assertEqual(req.status, 401)
+
     def test_auth(self):
         with mock.patch.dict(os.environ, {"CRON_SECRET": "c" * 24, "MOMENTUM_INGEST_SECRET": "s" * 24, "SETTINGS_PASSWORD": "pw"}, clear=False):
             self.assertTrue(ingest_mod.cron_authorized({"Authorization": "Bearer " + "c" * 24}))

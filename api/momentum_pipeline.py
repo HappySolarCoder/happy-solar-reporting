@@ -15,6 +15,7 @@ report and the stored snapshot carry no phone, email or address.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -201,6 +202,7 @@ PAGE = """<!doctype html>
           <div class="panel-body mp-controls">
             <input id="uploadFile" type="file" accept=".xlsx" aria-label="Pipeline report xlsx" />
             <button type="button" id="uploadBtn">Upload</button>
+            <label><input id="uploadDryRun" type="checkbox"__DRY_CHECKED__ /> Dry run (no save)</label>
             <span id="uploadStatus" class="chart-note"></span>
           </div>
         </section>
@@ -379,10 +381,18 @@ __BLOOM_FRAME__
         const file = document.getElementById("uploadFile").files[0];
         const status = document.getElementById("uploadStatus");
         if (!file) { status.textContent = "Pick the .xlsx first."; return; }
+        const dry = document.getElementById("uploadDryRun").checked;
         status.textContent = "Uploading…";
-        fetch("/api/momentum_pipeline_ingest", { method: "POST", headers: { Authorization: authHeader, "X-Filename": file.name, "Content-Type": "application/octet-stream" }, body: file })
+        fetch("/api/momentum_pipeline_ingest" + (dry ? "?dry_run=1" : ""), { method: "POST", headers: { Authorization: authHeader, "X-Filename": file.name, "Content-Type": "application/octet-stream" }, body: file })
           .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-          .then(function (res) { status.textContent = res.ok ? "Loaded report " + res.d.report_date + "." : "Upload failed."; if (res.ok) load(); })
+          .then(function (res) {
+            if (res.ok && dry) {
+              status.textContent = "Dry run " + res.d.report_date + ": " + res.d.projects + " projects, " + res.d.stips + " stips, " + res.d.missing_sales + " missing sales. Not saved.";
+              return;
+            }
+            status.textContent = res.ok ? "Loaded report " + res.d.report_date + "." : "Upload failed.";
+            if (res.ok) load();
+          })
           .catch(function () { status.textContent = "Upload failed."; });
       });
       requestBloomToken().then(function (token) {
@@ -397,6 +407,7 @@ __BLOOM_FRAME__
 
 
 def render_momentum_pipeline_html() -> str:
+    dry_checked = "" if os.environ.get("VERCEL_ENV") == "production" else " checked"
     return (
         PAGE.replace("__NAV_CSS__", dashboard_nav_css())
         .replace("__NAV_HTML__", render_dashboard_nav(NAV_KEY))
@@ -404,6 +415,7 @@ def render_momentum_pipeline_html() -> str:
         .replace("__BLOOM_FRAME__", bloom_frame_script(indent="      "))
         .replace("__JEFF__", str(JEFF_SA_BUSINESS_DAYS))
         .replace("__MISSING_DAYS__", str(MISSING_SALE_BUSINESS_DAYS))
+        .replace("__DRY_CHECKED__", dry_checked)
     )
 
 

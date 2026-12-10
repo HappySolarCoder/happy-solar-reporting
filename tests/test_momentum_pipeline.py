@@ -358,6 +358,30 @@ class GmailTests(unittest.TestCase):
 
 
 class PageTests(unittest.TestCase):
+    def test_upload_dry_run_checkbox_defaults_on_outside_production(self):
+        needle = '<input id="uploadDryRun" type="checkbox" checked />'
+        off = '<input id="uploadDryRun" type="checkbox" />'
+        script = 'fetch("/api/momentum_pipeline_ingest" + (dry ? "?dry_run=1" : "")'
+        counts = "res.d.projects + \" projects, \" + res.d.stips + \" stips, \" + res.d.missing_sales + \" missing sales. Not saved.\""
+        for env in (None, "preview", "development", ""):
+            with self.subTest(env=env):
+                values = {} if env is None else {"VERCEL_ENV": env}
+                with mock.patch.dict(os.environ, values, clear=False):
+                    if env is None:
+                        os.environ.pop("VERCEL_ENV", None)
+                    html = page_mod.render_momentum_pipeline_html()
+                self.assertIn("Dry run (no save)", html)
+                self.assertIn(needle, html)
+                self.assertNotIn(off, html)
+                self.assertIn(script, html)
+                self.assertIn(counts, html)
+                self.assertNotIn("__DRY_CHECKED__", html)
+        with mock.patch.dict(os.environ, {"VERCEL_ENV": "production"}, clear=False):
+            html = page_mod.render_momentum_pipeline_html()
+        self.assertIn(off, html)
+        self.assertNotIn(needle, html)
+        self.assertIn(script, html)
+
     def test_html_has_no_rows_and_uses_nav(self):
         html = page_mod.render_momentum_pipeline_html()
         self.assertIn("Momentum Pipeline", html)

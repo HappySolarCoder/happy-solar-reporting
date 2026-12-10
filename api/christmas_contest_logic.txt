@@ -219,6 +219,40 @@ var ChristmasContest = (function () {
 
   // Demo-only FMAs by setter last name. A roster row with the same last name
   // becomes demo-only too, so adding him to the roster later does not add a door goal.
+  // Built-in demo-only FMAs. The page also passes the auth-gated JSON list
+  // (input.demoOnly); both are merged, so Ollie shows even when that list is
+  // missing or empty.
+  var DEFAULT_DEMO_ONLY_FMAS = [
+    { name: "Ollie Calabrese", setterLastName: "Calabrese" }
+  ];
+
+  // Roster setters who are not FMAs for this contest (Evan 2026-12-10: Rueben
+  // Hand is a consultant). Removed from the FMA board only. The Solar
+  // Consultant board is built from sales owners and is not touched.
+  var EXCLUDED_FMAS = [
+    { name: "Rueben Hand", setterLastName: "Hand" }
+  ];
+
+  function mergedDemoOnly(demoOnly) {
+    var out = DEFAULT_DEMO_ONLY_FMAS.slice();
+    (Array.isArray(demoOnly) ? demoOnly : []).forEach(function (extra) {
+      if (!extra) return;
+      var last = normKey(extra.setterLastName);
+      var dup = out.some(function (d) { return normKey(d.setterLastName) === last; });
+      if (!dup) out.push(extra);
+    });
+    return out;
+  }
+
+  function excludeFmas(groups, excluded) {
+    var keys = {};
+    (excluded || []).forEach(function (x) {
+      var last = normKey(x && x.setterLastName);
+      if (last) keys["ln:" + last] = true;
+    });
+    return groups.filter(function (g) { return !keys[g.key]; });
+  }
+
   function applyDemoOnly(groups, demoOnly) {
     (demoOnly || []).forEach(function (extra) {
       if (!extra) return;
@@ -255,7 +289,7 @@ var ChristmasContest = (function () {
     var demosByWeek = input.demosByWeek || {};
     var rosterUnavailable = Boolean(input.rosterUnavailable);
     if (!rosterUnavailable) {
-      applyDemoOnly(rosterRows(input.roster), input.demoOnly).forEach(function (group) {
+      applyDemoOnly(excludeFmas(rosterRows(input.roster), EXCLUDED_FMAS), mergedDemoOnly(input.demoOnly)).forEach(function (group) {
         var weeks = FMA_WEEKS.map(function (week) {
           var map = demosByWeek[week.id];
           var demoTotal = map == null ? null : demoCount(map, group.lastName);

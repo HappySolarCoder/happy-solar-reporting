@@ -266,11 +266,13 @@ class PageTests(unittest.TestCase):
         for marker in ("__NAV_CSS__", "__NAV_HTML__", "__LOGIC_JS__", "__FEEDS__", "__BLOOM_FRAME__", "__JS_TOKEN__", "__JS_GETJSON__", "__SANTA__", "__FLAKES__", "__BULBS__"):
             self.assertNotIn(marker, html)
         self.assertIn("var ChristmasContest", html)
-        # Demo-only FMA comes from the auth-gated JSON config. The shell names nobody.
+        # Demo-only FMA is built into the rules script, so the board does not
+        # depend on the auth-gated JSON config list (which the page may see empty).
         self.assertIn("demo_only_fmas", html)
         self.assertIn("demoOnly: demoOnly", html)
-        self.assertNotIn("Calabrese", html)
-        self.assertNotIn("Ollie", html)
+        self.assertIn("DEFAULT_DEMO_ONLY_FMAS", html)
+        self.assertIn("Calabrese", html)
+        self.assertIn("EXCLUDED_FMAS", html)
         source = (API / "christmas_contest.py").read_text(encoding="utf-8")
         self.assertNotIn("identity_for_chat", source)
         self.assertNotIn("google.cloud", source)

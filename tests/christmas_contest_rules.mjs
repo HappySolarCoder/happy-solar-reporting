@@ -85,7 +85,7 @@ const demosByWeek = {
 // Mid week 1: Ada has both goals, so she earns the $500. Closers in the feed are not FMAs.
 const live = CC.buildFmas({ today: "2026-12-03", demosByWeek, roster });
 assert.equal(live.fmaOnly, true);
-assert.deepEqual(live.people.map((p) => p.name), ["Ada Frost", "Ben Holly", "Smith"]);
+assert.deepEqual(live.people.map((p) => p.name), ["Ada Frost", "Ben Holly", "Smith", "Ollie Calabrese"]);
 const ada = live.people[0];
 assert.equal(ada.weeks[0].demos.total, 5);
 assert.equal(ada.weeks[0].doors.total, 500); // 12/10 knocks fall in week 2
@@ -153,8 +153,10 @@ const ollie = [{ name: "Ollie Calabrese", setterLastName: "Calabrese" }];
 const ollieDemos = { w1: { ...demosByWeek.w1, Calabrese: 6 }, w2: { Frost: 1 }, w3: {} };
 const withoutOllie = CC.buildFmas({ today: "2026-12-09", demosByWeek: ollieDemos, roster });
 const withOllie = CC.buildFmas({ today: "2026-12-09", demosByWeek: ollieDemos, roster, demoOnly: ollie });
-assert.deepEqual(withOllie.people.filter((p) => !p.demoOnly), withoutOllie.people);
-assert.equal(withoutOllie.people.some((p) => /Calabrese/.test(p.name)), false);
+// The built-in demo-only list adds Ollie even when the caller passes no demoOnly.
+assert.deepEqual(withOllie.people.filter((p) => !p.demoOnly), withoutOllie.people.filter((p) => !p.demoOnly));
+assert.deepEqual(withOllie.people, withoutOllie.people);
+assert.equal(withoutOllie.people.some((p) => /Calabrese/.test(p.name)), true);
 const oll = withOllie.people.find((p) => p.name === "Ollie Calabrese");
 assert.equal(oll.demoOnly, true);
 assert.equal(oll.weeks[0].demos.total, 6);
@@ -167,8 +169,8 @@ assert.equal(oll.totalDoors, 0);
 assert.equal(oll.weeks[1].demos.goal, 5);
 assert.equal(oll.weeks[1].state, "upcoming");
 assert.equal(oll.weeks[2].demos.goal, 4);
-assert.equal(withOllie.weeks[0].earners, withoutOllie.weeks[0].earners + 1);
-assert.equal(withOllie.weeks[0].demosHit, withoutOllie.weeks[0].demosHit + 1);
+assert.equal(withOllie.weeks[0].earners, withoutOllie.weeks[0].earners);
+assert.equal(withOllie.weeks[0].demosHit, withoutOllie.weeks[0].demosHit);
 assert.equal(withOllie.weeks[1].earners, withoutOllie.weeks[1].earners);
 // Pace markers still run on demos: 1 demo on day 4 of 8 projects to 2, behind the 5 goal.
 const olliePace = CC.buildFmas({ today: "2026-12-05", demosByWeek: { w1: { Calabrese: 1 }, w2: {}, w3: {} }, roster: [], demoOnly: ollie });
@@ -203,6 +205,26 @@ assert.equal(olliePlusRoster.people.find((p) => /Calabrese/.test(p.name)).weeks[
 // Blank config entries do nothing, and no roster still means no board.
 assert.equal(CC.buildFmas({ today: "2026-12-09", demosByWeek: ollieDemos, roster, demoOnly: [{ name: "", setterLastName: "" }, null] }).people.length, withoutOllie.people.length);
 assert.equal(CC.buildFmas({ today: "2026-12-09", demosByWeek: ollieDemos, roster: [], rosterUnavailable: true, demoOnly: ollie }).people.length, 0);
+
+// Page passes demoOnly: [] when the auth-gated config has no list. Ollie still shows.
+const emptyConfig = CC.buildFmas({ today: "2026-12-10", demosByWeek: ollieDemos, roster, demoOnly: [] });
+assert.equal(emptyConfig.people.filter((p) => p.name === "Ollie Calabrese").length, 1);
+assert.equal(emptyConfig.people.find((p) => p.name === "Ollie Calabrese").demoOnly, true);
+// No duplicate when the config list also names him.
+assert.equal(withOllie.people.filter((p) => p.name === "Ollie Calabrese").length, 1);
+
+// Rueben Hand is a consultant, not an FMA: off the FMA board, still on the consultant board.
+const ruebenRoster = roster.concat([{ name: "Rueben Hand", setterLastName: "Hand", personKey: "setter:rueben_hand", daily: { "2026-12-03": { knocks: 76 } } }]);
+const ruebenDemos = { w1: { ...ollieDemos.w1, Hand: 1 }, w2: {}, w3: {} };
+const ruebenBoard = CC.buildFmas({ today: "2026-12-10", demosByWeek: ruebenDemos, roster: ruebenRoster, demoOnly: [] });
+assert.equal(ruebenBoard.people.some((p) => /Hand/.test(p.name)), false);
+// Same inputs with and without Rueben on the roster: every other FMA row is identical.
+assert.deepEqual(
+  ruebenBoard.people,
+  CC.buildFmas({ today: "2026-12-10", demosByWeek: ruebenDemos, roster, demoOnly: [] }).people,
+);
+const closersWithRueben = CC.buildClosers({ today: "2026-12-10", sales: { g1: { "Rueben Hand": 1, "Quincy Sermons": 4 }, g2: { "Rueben Hand": 1, "Quincy Sermons": 4 } }, selfGen: { g1: {}, g2: {} } });
+assert.equal(closersWithRueben.people.some((p) => p.name === "Rueben Hand"), true);
 
 // A feed that did not load is unknown, not zero.
 const partial = CC.buildFmas({ today: "2026-12-03", demosByWeek: { w1: null, w2: {}, w3: {} }, roster });

@@ -386,6 +386,26 @@ class StageEventTests(unittest.TestCase):
         self.assertEqual(snaps[0]["projects"][0]["todoStep"], "Workscope Submission")
         self.assertEqual(snaps[0]["checkedAt"], "Wed Nov 18, 9:00 AM Phoenix")
 
+    def test_approved_income_tier_column_wins_and_a_blank_stays_blank(self):
+        import backfill_nyhep_stage_events as backfill
+
+        both = [
+            ["Enrollment Number", "Status", "Tier", "Approved Income Tier", "Requested Income Tier"],
+            ["1170001", "Open", "EmPower+ - Low Income", "Tier I - Low Income", "Tier 3"],
+            ["1170002", "Open", "EmPower+ - Moderate Income", "", "Tier 1"],
+        ]
+        projects = backfill.projects_from_tables(both, None)
+        by_id = {row["id"]: row for row in projects}
+        self.assertEqual(by_id["1170001"]["tier"], "Tier I - Low Income")
+        self.assertEqual(by_id["1170002"]["tier"], "")
+        self.assertNotIn("requestedIncomeTier", by_id["1170001"])
+        legacy = [
+            ["Enrollment Number", "Status", "Tier"],
+            ["1170003", "Open", "EmPower+ - Low Income"],
+        ]
+        legacy_projects = backfill.projects_from_tables(legacy, None)
+        self.assertEqual(legacy_projects[0]["tier"], "EmPower+ - Low Income")
+
     def test_shared_string_workbook_dry_run_is_stable(self):
         import backfill_nyhep_stage_events as backfill
 

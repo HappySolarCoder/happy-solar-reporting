@@ -146,7 +146,14 @@ def projects_from_tables(enrollment_rows: list[list[str]], todo_rows: list[list[
             "step": _cell(row, mapping, "Workflow Step", "Step"),
             "stepStatus": _cell(row, mapping, "Step Status"),
             "due": as_mdy(_cell(row, mapping, "Due", "Due Date")),
-            "tier": _cell(row, mapping, "Tier"),
+            # "Approved Income Tier" is the income-verification result
+            # (Tier I / Tier III). When that column is on the sheet, a blank
+            # cell stays blank: the older "Tier" column is not a fallback.
+            "tier": (
+                _cell(row, mapping, "Approved Income Tier")
+                if _norm_header("Approved Income Tier") in mapping
+                else _cell(row, mapping, "Tier")
+            ),
             "installer": _cell(row, mapping, "Installer"),
             "program": _cell(row, mapping, "Program"),
             "projectType": _cell(row, mapping, "Project Type"),

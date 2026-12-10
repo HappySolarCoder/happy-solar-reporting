@@ -17,7 +17,8 @@ import os
 import sys
 import unittest
 from datetime import date, datetime, timezone
-from io import BytesIO
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -41,8 +42,11 @@ import empower_ghl_sync  # noqa: E402
 auto_create_enabled = empower_ghl_sync.auto_create_enabled
 run_shadow_sync = empower_ghl_sync.run_shadow_sync
 from metrics.empower_ids import (  # noqa: E402
+    CONTACT_FIELD_EMPOWER_TIER,
     EMPOWER_PIPELINE_ID,
+    EMPOWER_TIER_OPTIONS,
     FIELD_DUE,
+    FIELD_EMPOWER_TIER,
     FIELD_EMPOWER_YES,
     FIELD_ENROLLMENT_ID,
     FIELD_ENROLLMENT_STATUS,
@@ -1233,6 +1237,326 @@ class ForwardStageMoveTests(unittest.TestCase):
         )
         self.assertEqual(mapped[FIELD_ENROLLMENT_ID], "1177818")
         self.assertEqual(mapped[FIELD_DUE], "2026-12-18")
+
+
+class ApprovedIncomeTierTests(unittest.TestCase):
+    """Approved Income Tier from the portal onto the opportunity Empower Tier.
+
+    The portal column is ingested as project["tier"]. Blank, pending, and
+    unknown values never write. The contact field of the same name is not
+    a write target. Holds and dry-run follow the rest of the sync.
+    """
+
+    def setUp(self):
+        for name in (
+            "EMPOWER_AUTO_CREATE_OPPS",
+            "EMPOWER_FORWARD_STAGE_MOVES",
+            "EMPOWER_SHADOW_SYNC_ON_INGEST",
+        ):
+            os.environ.pop(name, None)
+
+    def _plan(self, project, opp_tier, *, drop_fields=()):
+        desired = empower_ghl_sync.desired_fields(project, None, stall="", today=DEC1_NOW.date())
+        fields = []
+        for field_id, value in desired.items():
+            if field_id == FIELD_EMPOWER_TIER or field_id in drop_fields:
+                continue
+            fields.append({"id": field_id, "fieldValueString": value})
+        if opp_tier is not None:
+            fields.append({"id": FIELD_EMPOWER_TIER, "fieldValueString": opp_tier})
+        opp = _opp(
+            "opp-tier",
+            EMPOWER_PIPELINE_ID,
+            "c-tier",
+            pipelineStageId=WORKSCOPE_SUBMITTED,
+            customFields=fields,
+        )
+        link = _exact_link("E-TIER", "opp-tier")
+        logs = StringIO()
+        with redirect_stderr(logs):
+            plan = run_shadow_sync(
+                [project],
+                [opp],
+                existing_links={link["enrollment_id"]: link},
+                now=DEC1_NOW,
+                dry_run=True,
+            )
+        sent = {}
+        if plan["puts"]:
+            self.assertEqual(len(plan["puts"]), 1)
+            body = plan["puts"][0]["body"]
+            self.assertNotIn("pipelineStageId", body)
+            sent = {row["id"]: row["fieldValue"] for row in body.get("customFields") or []}
+            self.assertNotIn(CONTACT_FIELD_EMPOWER_TIER, sent)
+            self.assertTrue(all(str(value).strip() for value in sent.values()))
+        return plan, sent, logs.getvalue(), opp
+
+    def test_portal_spellings_map_only_tier_1_and_tier_3(self):
+        approved = {
+            "Tier 1": "Tier 1",
+            "1": "Tier 1",
+            "Tier I": "Tier 1",
+            "Tier I - Low Income": "Tier 1",
+            "  tier 1  ": "Tier 1",
+            "Tier 3": "Tier 3",
+            "3": "Tier 3",
+            "Tier III": "Tier 3",
+            "Tier III - Moderate Income": "Tier 3",
+        }
+        for raw, option in approved.items():
+            decision = empower_ghl_sync.classify_income_tier(raw)
+            self.assertEqual(decision["value"], option, raw)
+            self.assertEqual(decision["reason"], "approved", raw)
+            self.assertIn(option, EMPOWER_TIER_OPTIONS)
+        # Dec 10, 2026 AM snapshot distribution. Two blanks are Closed rows
+        # and are not an opportunity write. 20 open rows all classify.
+        counts = {"Tier 1": 0, "Tier 3": 0, "": 0}
+        for raw, count in (
+            ("Tier I - Low Income", 18),
+            ("Tier III - Moderate Income", 6),
+            ("", 2),
+        ):
+            counts[empower_ghl_sync.classify_income_tier(raw)["value"]] += count
+        self.assertEqual(counts, {"Tier 1": 18, "Tier 3": 6, "": 2})
+
+    def test_empty_portal_tier_does_not_clear_the_opportunity(self):
+        for portal_tier in ("", None):
+            extra = {} if portal_tier is None else {"tier": portal_tier}
+            project = _open_project("E-TIER", **extra)
+            for existing in ("Tier 1", "Tier 3", "1"):
+                plan, sent, logs, _opp_row = self._plan(project, existing)
+                self.assertEqual(plan["puts"], [])
+                self.assertEqual(sent, {})
+                self.assertEqual(plan["tierChanges"], [])
+                self.assertNotIn("tier change", logs)
+                self.assertNotIn(FIELD_EMPOWER_TIER, sent)
+        # An explicit approved column that is blank does not fall back to `tier`.
+        explicit = _open_project("E-TIER", tier="Tier I - Low Income", approvedIncomeTier="")
+        plan, sent, logs, _opp_row = self._plan(explicit, "Tier 3", drop_fields={FIELD_LAST_SYNCED})
+        self.assertNotIn(FIELD_EMPOWER_TIER, sent)
+        self.assertEqual(plan["tierChanges"], [])
+        self.assertEqual(plan["tierSkips"], [])
+        self.assertNotIn("tier change", logs)
+
+    def test_empty_portal_tier_is_not_added_to_another_field_write(self):
+        project = _open_project("E-TIER", tier="")
+        plan, sent, logs, _opp_row = self._plan(project, "Tier 3", drop_fields={FIELD_LAST_SYNCED})
+        self.assertEqual(sent, {FIELD_LAST_SYNCED: "2026-12-01"})
+        self.assertEqual(plan["tierChanges"], [])
+        self.assertNotIn("tier change", logs)
+
+    def test_approved_tier_fills_an_empty_opportunity(self):
+        spellings = {
+            "Tier 1": "Tier 1",
+            "1": "Tier 1",
+            "Tier I": "Tier 1",
+            "Tier I - Low Income": "Tier 1",
+            "Tier 3": "Tier 3",
+            "3": "Tier 3",
+            "Tier III": "Tier 3",
+            "Tier III - Moderate Income": "Tier 3",
+        }
+        for raw, option in spellings.items():
+            project = _open_project("E-TIER", tier=raw, stepStatus="New")
+            plan, sent, logs, _opp_row = self._plan(project, None)
+            self.assertEqual(sent, {FIELD_EMPOWER_TIER: option}, raw)
+            self.assertEqual(
+                plan["tierChanges"],
+                [{"enrollmentId": "E-TIER", "oppId": "opp-tier", "old": "", "new": option}],
+                raw,
+            )
+            self.assertIn(
+                f"empower_ghl_sync tier change opp=opp-tier old=(empty) new={option}",
+                logs,
+            )
+            self.assertEqual(plan["tierSkips"], [])
+
+    def test_matching_tier_is_not_written_again(self):
+        pairs = (
+            ("Tier 1", "Tier I - Low Income"),
+            ("Tier 1", "1"),
+            ("Tier 1", "Tier 1"),
+            ("1", "Tier I - Low Income"),
+            ("Tier 3", "Tier III - Moderate Income"),
+            ("Tier 3", "3"),
+            ("Tier III - Moderate Income", "Tier 3"),
+        )
+        for existing, raw in pairs:
+            project = _open_project("E-TIER", tier=raw)
+            plan, sent, logs, _opp_row = self._plan(project, existing)
+            self.assertEqual(plan["puts"], [], (existing, raw))
+            self.assertEqual(sent, {})
+            self.assertEqual(plan["tierChanges"], [])
+            self.assertNotIn("tier change", logs)
+
+    def test_different_approved_tier_replaces_the_opportunity(self):
+        cases = (
+            ("Tier 1", "Tier III - Moderate Income", "Tier 3"),
+            ("Tier 1", "3", "Tier 3"),
+            ("Tier 3", "Tier I - Low Income", "Tier 1"),
+            ("Tier 3", "Tier 1", "Tier 1"),
+            ("Tier 2", "Tier 1", "Tier 1"),
+        )
+        for existing, raw, option in cases:
+            project = _open_project("E-TIER", tier=raw)
+            plan, sent, logs, _opp_row = self._plan(project, existing)
+            self.assertEqual(sent, {FIELD_EMPOWER_TIER: option}, (existing, raw))
+            self.assertEqual(plan["tierChanges"][0]["old"], existing)
+            self.assertEqual(plan["tierChanges"][0]["new"], option)
+            self.assertIn(
+                f"empower_ghl_sync tier change opp=opp-tier old={existing} new={option}",
+                logs,
+            )
+
+    def test_second_sync_after_the_write_does_not_log_again(self):
+        project = _open_project("E-TIER", tier="Tier I - Low Income")
+        plan, sent, logs, opp = self._plan(project, None)
+        self.assertEqual(sent, {FIELD_EMPOWER_TIER: "Tier 1"})
+        self.assertIn("tier change", logs)
+        opp["customFields"].append({"id": FIELD_EMPOWER_TIER, "fieldValueString": "Tier 1"})
+        link = _exact_link("E-TIER", "opp-tier")
+        again_logs = StringIO()
+        with redirect_stderr(again_logs):
+            again = run_shadow_sync(
+                [project],
+                [opp],
+                existing_links={link["enrollment_id"]: link},
+                now=DEC1_NOW,
+                dry_run=True,
+            )
+        self.assertEqual(again["puts"], [])
+        self.assertEqual(again["tierChanges"], [])
+        self.assertNotIn("tier change", again_logs.getvalue())
+
+    def test_pending_or_requested_tier_is_not_written(self):
+        cases = (
+            {"tier": "Pending"},
+            {"tier": "Requested"},
+            {"tier": "Tier 1 - Pending"},
+            {"tier": "Tier 3 (requested)"},
+            {"tier": "In Review"},
+            {"tier": "", "requestedIncomeTier": "Tier 1"},
+            {"approvedIncomeTier": "Pending", "tier": "Tier 1"},
+        )
+        for extra in cases:
+            project = _open_project("E-TIER", **extra)
+            plan, sent, logs, _opp_row = self._plan(project, None, drop_fields={FIELD_LAST_SYNCED})
+            self.assertNotIn(FIELD_EMPOWER_TIER, sent, extra)
+            self.assertEqual(plan["tierChanges"], [], extra)
+            self.assertNotIn("tier change", logs)
+            self.assertEqual(plan["tierSkips"][0]["reason"], "unapproved", extra)
+            self.assertIn("reason=unapproved", logs)
+
+    def test_unknown_tier_is_not_written_and_is_logged(self):
+        for raw in ("Tier 2", "Tier II", "2", "II", "EmPower+ - Low Income", "Market Rate", "Tier 10"):
+            project = _open_project("E-TIER", tier=raw)
+            plan, sent, logs, _opp_row = self._plan(project, "Tier 1", drop_fields={FIELD_LAST_SYNCED})
+            self.assertNotIn(FIELD_EMPOWER_TIER, sent, raw)
+            self.assertIn(FIELD_LAST_SYNCED, sent, raw)
+            self.assertEqual(plan["tierChanges"], [], raw)
+            self.assertEqual(plan["tierSkips"][0]["reason"], "unknown", raw)
+            self.assertEqual(plan["tierSkips"][0]["value"], raw)
+            self.assertIn(f"reason=unknown value={raw}", logs)
+            self.assertNotIn("tier change", logs)
+
+    def test_hold_and_other_pipeline_do_not_write_a_tier(self):
+        comfort = _open_project("E-TIER", tier="Tier I - Low Income", program="Comfort Home")
+        plan, sent, logs, _opp_row = self._plan(comfort, None)
+        self.assertEqual(plan["puts"], [])
+        self.assertEqual(plan["tierChanges"], [])
+        self.assertNotIn("tier change", logs)
+        self.assertEqual({row["reason"] for row in plan["stageSkips"]}, {"comfort_home"})
+
+        rea = _open_project("E-TIER", tier="3", program="REA")
+        plan, _sent, logs, _opp_row = self._plan(rea, "Tier 1")
+        self.assertEqual(plan["puts"], [])
+        self.assertNotIn("tier change", logs)
+
+        project = _open_project("E-TIER", tier="Tier III - Moderate Income")
+        desired = empower_ghl_sync.desired_fields(project, None, stall="", today=DEC1_NOW.date())
+        opp = _opp("opp-tier", EMPOWER_PIPELINE_ID, "c-tier", pipelineStageId=WORKSCOPE_SUBMITTED, customFields=[])
+        link = _exact_link("E-TIER", "opp-tier", other=True)
+        logs_buf = StringIO()
+        with redirect_stderr(logs_buf):
+            other = run_shadow_sync(
+                [project],
+                [opp],
+                existing_links={link["enrollment_id"]: link},
+                now=DEC1_NOW,
+                dry_run=True,
+            )
+        self.assertEqual(other["puts"], [])
+        self.assertEqual(other["tierChanges"], [])
+        self.assertNotIn("tier change", logs_buf.getvalue())
+        self.assertIn(FIELD_EMPOWER_TIER, desired)
+        self.assertEqual(desired[FIELD_EMPOWER_TIER], "Tier 3")
+
+    def test_dry_run_plans_the_tier_and_does_not_call_ghl(self):
+        project = _open_project("E-TIER", tier="Tier I - Low Income")
+        calls = []
+
+        def client(method, path, body):
+            calls.append((method, path, body))
+            raise AssertionError(path)
+
+        link = _exact_link("E-TIER", "opp-tier")
+        opp = _opp(
+            "opp-tier",
+            EMPOWER_PIPELINE_ID,
+            "c-tier",
+            pipelineStageId=WORKSCOPE_SUBMITTED,
+            customFields=[],
+        )
+        logs = StringIO()
+        with redirect_stderr(logs):
+            plan = run_shadow_sync(
+                [project],
+                [opp],
+                existing_links={link["enrollment_id"]: link},
+                now=DEC1_NOW,
+                dry_run=True,
+                client=client,
+            )
+        self.assertEqual(calls, [])
+        self.assertEqual(plan["tierChanges"][0]["new"], "Tier 1")
+        self.assertIn("tier change opp=opp-tier old=(empty) new=Tier 1", logs.getvalue())
+        body = empower_ghl_sync.opportunity_put_body(
+            [
+                {"id": CONTACT_FIELD_EMPOWER_TIER, "fieldValue": "Tier 1"},
+                {"id": FIELD_EMPOWER_TIER, "fieldValue": "Tier 1"},
+                {"id": FIELD_EMPOWER_TIER, "fieldValue": ""},
+            ],
+            "",
+        )
+        self.assertEqual(body, {"customFields": [{"id": FIELD_EMPOWER_TIER, "fieldValue": "Tier 1"}]})
+        self.assertNotIn(CONTACT_FIELD_EMPOWER_TIER, empower_ghl_sync.WRITABLE_FIELDS)
+        self.assertIn(CONTACT_FIELD_EMPOWER_TIER, empower_ghl_sync.NEVER_WRITE_FIELD_IDS)
+
+    def test_ingest_keeps_the_approved_column_and_drops_a_requested_tier(self):
+        from empower_portal_ingest import validate_payload
+
+        cleaned = validate_payload(
+            {
+                "snapshot": "2026-12-10_am",
+                "checkedAt": "Thu Dec 10, 9:25 AM Phoenix",
+                "projects": [
+                    {
+                        "id": "1177818",
+                        "status": "Open",
+                        "tier": "Tier I - Low Income",
+                        "requestedIncomeTier": "Tier 3",
+                        "stepStatus": "New",
+                    }
+                ],
+                "changes": [],
+                "history": [],
+            }
+        )
+        self.assertIsNotNone(cleaned)
+        project = cleaned["projects"][0]
+        self.assertEqual(project["tier"], "Tier I - Low Income")
+        self.assertNotIn("requestedIncomeTier", project)
+        self.assertEqual(empower_ghl_sync.approved_income_tier(project)["value"], "Tier 1")
 
 
 class StageEventTests(unittest.TestCase):

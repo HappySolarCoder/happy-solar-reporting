@@ -6,6 +6,14 @@ Writes the allowed NYHEP custom fields onto linked open Empower+ opportunities.
 pipelineStageId is sent on that same PUT only when EMPOWER_FORWARD_STAGE_MOVES
 is the string "true".
 
+The approved income tier is one of those fields. EnrollmentList column
+"Approved Income Tier" is already ingested as project["tier"] (or
+project["approvedIncomeTier"] when a poster sends that key). A blank cell
+is not approved yet and is never written, so an opportunity tier is not
+cleared. "Tier I - Low Income" and "Tier III - Moderate Income" are the
+approved values on the Dec 10, 2026 snapshot. The portal is read-only:
+this module never calls NYSERDA.
+
 Stage rule (Evan, Dec 2 2026): Portal Creation Needed is GHL-only. While the
 portal step still maps to it (Create an Enrollment), the opportunity stays
 where it is. Once the portal is past that point, the GHL stage must equal the
@@ -28,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler
@@ -43,8 +52,11 @@ if str(API_DIR) not in sys.path:
 from metrics.empower_alerts import evaluate_jobs, stall_summary
 from metrics.empower_ghl_events import diff_ghl_stage_events, load_open_ghl_events
 from metrics.empower_ids import (
+    CONTACT_FIELD_EMPOWER_TIER,
     EMPOWER_PIPELINE_ID,
+    EMPOWER_TIER_OPTIONS,
     FIELD_DUE,
+    FIELD_EMPOWER_TIER,
     FIELD_EMPOWER_YES,
     FIELD_ENROLLMENT_ID,
     FIELD_ENROLLMENT_STATUS,
@@ -104,13 +116,16 @@ WRITABLE_FIELD_IDS = (
     FIELD_STEP_STATUS,
     FIELD_LAST_SYNCED,
     FIELD_PROGRAM,
+    FIELD_EMPOWER_TIER,
     FIELD_ENROLLMENT_STATUS,
     FIELD_WITH,
     FIELD_TRADE_ALLY,
     FIELD_DUE,
 )
 WRITABLE_FIELDS = frozenset(WRITABLE_FIELD_IDS)
-NEVER_WRITE_FIELD_IDS = frozenset({FIELD_STALL, FIELD_STEP_SINCE, FIELD_EMPOWER_YES})
+NEVER_WRITE_FIELD_IDS = frozenset(
+    {FIELD_STALL, FIELD_STEP_SINCE, FIELD_EMPOWER_YES, CONTACT_FIELD_EMPOWER_TIER}
+)
 PUT_BODY_KEYS = frozenset({"customFields", "pipelineStageId"})
 
 # Remaining do-not-move ids. Evan (Dec 2, 2026, 7:56 PM) lifted the hold on
@@ -197,6 +212,95 @@ def _put_field(fields: dict[str, str], field_id: str, value: object) -> None:
         fields[field_id] = text
 
 
+# EnrollmentList "Approved Income Tier" is ingested as `tier`. A poster that
+# also sends the column under its own name wins, including when that value
+# is blank. stepStatus is the workflow step ("New", "Unscheduled / Awaiting
+# Results"), not income verification. ToDoList.xlsx does not carry a tier.
+_APPROVED_TIER_KEYS = ("approvedIncomeTier", "approved_income_tier")
+_REQUESTED_TIER_KEYS = (
+    "requestedIncomeTier",
+    "requestedTier",
+    "pendingIncomeTier",
+    "pendingTier",
+)
+_UNAPPROVED_TIER_RE = re.compile(
+    r"\b(?:pending|requested|request|unapproved|denied|in\s+review|not\s+approved)\b",
+    re.IGNORECASE,
+)
+# Roman I / III are the portal's own spelling ("Tier I - Low Income",
+# "Tier III - Moderate Income"). Tier II / 2 is not an Empower+ option.
+_TIER_TOKEN_RE = re.compile(
+    r"^(?:approved\s+)?tier\s*(iii|ii|i|[123])\b.*$|^(iii|ii|i|[123])$",
+    re.IGNORECASE,
+)
+_TIER_OPTION_BY_TOKEN = {"1": "Tier 1", "i": "Tier 1", "3": "Tier 3", "iii": "Tier 3"}
+
+
+def classify_income_tier(raw: object) -> dict[str, str]:
+    """Map one portal cell onto a GHL option, or a reason not to write it.
+
+    ``value`` is "Tier 1", "Tier 3", or "". ``reason`` is approved, empty,
+    unapproved, or unknown. Empty and unapproved do not clear an opportunity.
+    Unknown (Tier 2, a program label, anything else) is not written either.
+    """
+    text = _text(raw)
+    if not text:
+        return {"value": "", "reason": "empty", "raw": ""}
+    if _UNAPPROVED_TIER_RE.search(text):
+        return {"value": "", "reason": "unapproved", "raw": text}
+    match = _TIER_TOKEN_RE.match(text)
+    token = ""
+    if match:
+        token = (match.group(1) or match.group(2) or "").lower()
+    value = _TIER_OPTION_BY_TOKEN.get(token, "")
+    if value in EMPOWER_TIER_OPTIONS:
+        return {"value": value, "reason": "approved", "raw": text}
+    return {"value": "", "reason": "unknown", "raw": text}
+
+
+def approved_income_tier(project: dict) -> dict[str, str]:
+    """Approved income tier for one ingested enrollment.
+
+    A requested or pending tier on another key is not the approved column.
+    When the approved key is present and blank, `tier` is not a fallback.
+    """
+    if not isinstance(project, dict):
+        return {"value": "", "reason": "empty", "raw": ""}
+    explicit = False
+    raw = ""
+    for key in _APPROVED_TIER_KEYS:
+        if key in project:
+            explicit = True
+            raw = _text(project.get(key))
+            break
+    if not explicit:
+        raw = _text(project.get("tier"))
+    decision = classify_income_tier(raw)
+    if decision["reason"] != "empty":
+        return decision
+    for key in _REQUESTED_TIER_KEYS:
+        requested = _text(project.get(key))
+        if requested:
+            return {"value": "", "reason": "unapproved", "raw": requested}
+    return decision
+
+
+def _log_tier_change(opp_id: str, old: str, new: str) -> None:
+    old_text = old if old else "(empty)"
+    print(
+        f"empower_ghl_sync tier change opp={opp_id} old={old_text} new={new}",
+        file=sys.stderr,
+    )
+
+
+def _log_tier_skip(enrollment_id: str, opp_id: str, reason: str, raw: str) -> None:
+    print(
+        f"empower_ghl_sync tier skip enrollment={enrollment_id} opp={opp_id} "
+        f"reason={reason} value={raw}",
+        file=sys.stderr,
+    )
+
+
 def desired_fields(
     project: dict,
     event: dict | None,
@@ -226,6 +330,9 @@ def desired_fields(
     _put_field(fields, FIELD_LAST_SYNCED, today.isoformat())
     if program in PROGRAM_OPTIONS and program not in {"Comfort Home", "REA"}:
         _put_field(fields, FIELD_PROGRAM, program)
+    tier = approved_income_tier(project)
+    if tier["value"] in EMPOWER_TIER_OPTIONS:
+        _put_field(fields, FIELD_EMPOWER_TIER, tier["value"])
     if status in STATUS_OPTIONS:
         _put_field(fields, FIELD_ENROLLMENT_STATUS, status)
     if who in WITH_OPTIONS:
@@ -239,6 +346,9 @@ def desired_fields(
 def _values_match(field_id: str, previous: str, desired: str) -> bool:
     if previous == desired:
         return True
+    if field_id == FIELD_EMPOWER_TIER:
+        # "1" or "Tier I - Low Income" already stored on the opp is Tier 1.
+        return classify_income_tier(previous)["value"] == desired and desired in EMPOWER_TIER_OPTIONS
     if field_id in {FIELD_DUE, FIELD_LAST_SYNCED}:
         left = _iso_day(previous)
         right = _iso_day(desired)
@@ -465,6 +575,8 @@ def run_shadow_sync(
     skipped_auto = []
     auto_creates = []
     stage_skips = []
+    tier_changes = []
+    tier_skips = []
     moves_on = forward_stage_moves_enabled()
     for project in projects:
         if not isinstance(project, dict):
@@ -499,8 +611,33 @@ def run_shadow_sync(
                 skipped_auto.append({"enrollmentId": enrollment_id, "reason": "auto_create_disabled"})
             continue
         stall = stall_summary(breaches, enrollment_id=enrollment_id, opp_id=_opp_id(opp))
+        current_fields = custom_field_map(opp.get("customFields"))
+        tier = approved_income_tier(project)
+        if tier["reason"] in {"unknown", "unapproved"}:
+            _log_tier_skip(enrollment_id, _opp_id(opp), tier["reason"], tier["raw"])
+            tier_skips.append(
+                {
+                    "enrollmentId": enrollment_id,
+                    "oppId": _opp_id(opp),
+                    "reason": tier["reason"],
+                    "value": tier["raw"],
+                }
+            )
         desired = desired_fields(project, events_by_enroll.get(enrollment_id), stall=stall, today=today)
-        changes = changed_custom_fields(custom_field_map(opp.get("customFields")), desired)
+        changes = changed_custom_fields(current_fields, desired)
+        tier_change = next((row for row in changes if row.get("id") == FIELD_EMPOWER_TIER), None)
+        if tier_change:
+            old_tier = current_fields.get(FIELD_EMPOWER_TIER, "")
+            new_tier = _text(tier_change.get(CUSTOM_FIELD_VALUE_KEY))
+            _log_tier_change(_opp_id(opp), old_tier, new_tier)
+            tier_changes.append(
+                {
+                    "enrollmentId": enrollment_id,
+                    "oppId": _opp_id(opp),
+                    "old": old_tier,
+                    "new": new_tier,
+                }
+            )
         stage_id = ""
         stage_move = None
         if moves_on:
@@ -578,6 +715,8 @@ def run_shadow_sync(
         "forwardStageMovesEnabled": moves_on,
         "mappingFlags": mapping_flags(projects),
         "stageSkips": stage_skips,
+        "tierChanges": tier_changes,
+        "tierSkips": tier_skips,
     }
     if dry_run or client is None and db is None:
         return plan
@@ -689,6 +828,14 @@ def after_ingest(db, cleaned: dict, matches: list | None) -> dict[str, int]:
         "ghlPuts": len(delivered),
         "ghlStageMoves": sum(1 for put in delivered if put.get("body", {}).get("pipelineStageId")),
         "ghlPutErrors": sum(1 for put in plan["puts"] if put.get("sent") is False) if sent else 0,
+        "tierChanges": sum(
+            1
+            for put in delivered
+            if any(
+                row.get("id") == FIELD_EMPOWER_TIER
+                for row in (put.get("body") or {}).get("customFields") or []
+            )
+        ),
     }
 
 

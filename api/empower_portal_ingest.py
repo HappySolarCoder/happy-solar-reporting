@@ -51,7 +51,15 @@ _PROJECT_FIELDS = (
     "onTodo",
     "due",
     "initialProcess",
+    # EnrollmentList column "Approved Income Tier". The weekday snapshot
+    # stores that column here. Blank means income verification is not
+    # approved yet. "Tier I - Low Income" and "Tier III - Moderate Income"
+    # are the approved values seen on the Dec 10, 2026 snapshot.
     "tier",
+    # Present only when a poster sends the approved column under its own
+    # name. The sync prefers this over `tier` and does not fall back when
+    # the key is present but blank.
+    "approvedIncomeTier",
     "installer",
     "program",
     "projectType",

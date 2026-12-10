@@ -145,6 +145,17 @@ FIELD_ENROLLMENT_ID = "Anddcx3E00WOhrNyD9mX"
 # Already set on some Empower+ opportunities. The NYHEP sync must not write it.
 FIELD_EMPOWER_YES = "2RWH7mHStfeZG6Um6Po5"
 FIELD_PROGRAM = "r0Ku4yXPNmUMjbj9DXpq"
+# Opportunity dropdown "Empower Tier". The written values are the option
+# labels "Tier 1" and "Tier 3", the same way Program and Enrollment Status
+# are written as their option labels. Confirmed on the live Empower+
+# opportunity on Dec 10, 2026 (ClickUp 1k5rq4199pp). Not stored elsewhere
+# in this repo. The contact field of the same name is
+# CONTACT_FIELD_EMPOWER_TIER and this sync must not write it.
+FIELD_EMPOWER_TIER = "iAnc1oufbV4g8NEIZfDu"
+EMPOWER_TIER_OPTIONS = ("Tier 1", "Tier 3")
+# Contact custom field "Empower Tier" (analyst mirror allowlist). A different
+# field from FIELD_EMPOWER_TIER. Never a write target of the NYHEP sync.
+CONTACT_FIELD_EMPOWER_TIER = "qB7rjZU70B1K4f1uvUOz"
 FIELD_STEP = "T9eP2boFDKqp7sHecIes"
 FIELD_STEP_STATUS = "km1ObkgiiCJLg8U6WUby"
 FIELD_ENROLLMENT_STATUS = "2naIgZipnkHXbGHWy0oC"

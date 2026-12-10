@@ -78,6 +78,26 @@ from time_on_doors import (
 
 _RAYDAR_CACHE = QueryCache()
 
+# Convos: the latest disposition NAME (lowercased) says we talked to the homeowner.
+# Not Solar / Used NYSERDA is a conversation, the same as Not Interested (BLD-21). The
+# spelling variants cover the Raydar display name and hand-typed/legacy forms.
+CONVO_DISPOSITION_NAMES = frozenset(
+    {
+        "appointment set",
+        "call scheduling manager",
+        "callback scheduled",
+        "dq credit",
+        "go back",
+        "interested",
+        "not interested",
+        "not solar / used nyserda",
+        "not solar/used nyserda",
+        "not solar used nyserda",
+        "renter",
+        "sale!",
+    }
+)
+
 
 @dataclass(frozen=True)
 class MetricContract:
@@ -375,17 +395,7 @@ def build_payload(
     dispo = disposition_map(db)
 
     appt_name = "appointment set"
-    convo_allow = {
-        "appointment set",
-        "call scheduling manager",
-        "callback scheduled",
-        "dq credit",
-        "go back",
-        "interested",
-        "not interested",
-        "renter",
-        "sale!",
-    }
+    convo_allow = CONVO_DISPOSITION_NAMES
 
     appts_total = 0
     appts_by_claimed: dict[str, int] = {}

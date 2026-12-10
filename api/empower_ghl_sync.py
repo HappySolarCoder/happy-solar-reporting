@@ -6,6 +6,10 @@ Writes the allowed NYHEP custom fields onto linked open Empower+ opportunities.
 pipelineStageId is sent on that same PUT only when EMPOWER_FORWARD_STAGE_MOVES
 is the string "true".
 
+Approved Income Tier maps onto the opportunity Empower Tier field when the
+portal value is Tier I / Tier 1 or Tier III / Tier 3. A blank or unmapped
+portal tier is omitted, so the opportunity value is left as it is.
+
 Stage rule (Evan, Dec 2 2026): Portal Creation Needed is GHL-only. While the
 portal step still maps to it (Create an Enrollment), the opportunity stays
 where it is. Once the portal is past that point, the GHL stage must equal the
@@ -28,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler
@@ -44,7 +49,9 @@ from metrics.empower_alerts import evaluate_jobs, stall_summary
 from metrics.empower_ghl_events import diff_ghl_stage_events, load_open_ghl_events
 from metrics.empower_ids import (
     EMPOWER_PIPELINE_ID,
+    EMPOWER_TIER_OPTIONS,
     FIELD_DUE,
+    FIELD_EMPOWER_TIER,
     FIELD_EMPOWER_YES,
     FIELD_ENROLLMENT_ID,
     FIELD_ENROLLMENT_STATUS,
@@ -104,6 +111,7 @@ WRITABLE_FIELD_IDS = (
     FIELD_STEP_STATUS,
     FIELD_LAST_SYNCED,
     FIELD_PROGRAM,
+    FIELD_EMPOWER_TIER,
     FIELD_ENROLLMENT_STATUS,
     FIELD_WITH,
     FIELD_TRADE_ALLY,
@@ -154,6 +162,29 @@ def trade_ally_option(project: dict) -> str:
         return "Essential Homes LLC"
     if "happy" in text:
         return "A Happy Day LLC"
+    return ""
+
+
+# Tier III / 3 before Tier I / 1. A following roman numeral (ii, iv, ...) stays unmapped.
+_TIER_3_REST = re.compile(r"^(?:3(?!\d)|iii(?![ivx]))(?:[a-z].*)?$")
+_TIER_1_REST = re.compile(r"^(?:1(?!\d)|i(?![ivx]))(?:[a-z].*)?$")
+
+
+def empower_tier_option(value: object) -> str:
+    """Portal Approved Income Tier -> opportunity option. "" when unmapped.
+
+    Accepts Tier I / Tier 1 and Tier III / Tier 3, including
+    "Tier I - Low Income" and "Tier III - Moderate Income", with case and
+    whitespace differences. Blank, Tier II, and any other text return "".
+    """
+    compact = re.sub(r"[^a-z0-9]", "", _text(value).lower())
+    if not compact.startswith("tier"):
+        return ""
+    rest = compact[4:]
+    if _TIER_3_REST.match(rest):
+        return "Tier 3"
+    if _TIER_1_REST.match(rest):
+        return "Tier 1"
     return ""
 
 
@@ -233,12 +264,19 @@ def desired_fields(
     if trade in TRADE_OPTIONS:
         _put_field(fields, FIELD_TRADE_ALLY, trade)
     _put_field(fields, FIELD_DUE, _iso_day(project.get("due")))
+    tier = empower_tier_option(project.get("tier"))
+    if tier in EMPOWER_TIER_OPTIONS:
+        _put_field(fields, FIELD_EMPOWER_TIER, tier)
     return fields
 
 
 def _values_match(field_id: str, previous: str, desired: str) -> bool:
     if previous == desired:
         return True
+    if field_id == FIELD_EMPOWER_TIER:
+        left = empower_tier_option(previous)
+        right = empower_tier_option(desired)
+        return bool(left) and left == right and left in EMPOWER_TIER_OPTIONS
     if field_id in {FIELD_DUE, FIELD_LAST_SYNCED}:
         left = _iso_day(previous)
         right = _iso_day(desired)
@@ -254,6 +292,10 @@ def changed_custom_fields(current: dict[str, str], desired: dict[str, str]) -> l
         value = _text(desired.get(field_id))
         if not value:
             continue
+        if field_id == FIELD_EMPOWER_TIER:
+            value = empower_tier_option(value)
+            if value not in EMPOWER_TIER_OPTIONS:
+                continue
         previous = "" if current.get(field_id) is None else str(current.get(field_id)).strip()
         if _values_match(field_id, previous, value):
             continue
@@ -271,6 +313,10 @@ def opportunity_put_body(changes: list[dict], stage_id: str) -> dict:
         value = _text(row.get(CUSTOM_FIELD_VALUE_KEY))
         if field_id not in WRITABLE_FIELDS or field_id in NEVER_WRITE_FIELD_IDS or not value:
             continue
+        if field_id == FIELD_EMPOWER_TIER:
+            value = empower_tier_option(value)
+            if value not in EMPOWER_TIER_OPTIONS:
+                continue
         fields.append({"id": field_id, CUSTOM_FIELD_VALUE_KEY: value})
     body: dict = {}
     if fields:
@@ -403,6 +449,33 @@ def _phoenix_day(now: datetime | None):
     return moment.astimezone(PHOENIX).date()
 
 
+def _tier_change(current: dict[str, str], body: dict) -> dict[str, str] | None:
+    """Old -> new Empower Tier on one put. None when that field is not written."""
+    for row in body.get("customFields") or []:
+        if not isinstance(row, dict) or _text(row.get("id")) != FIELD_EMPOWER_TIER:
+            continue
+        new = empower_tier_option(row.get(CUSTOM_FIELD_VALUE_KEY))
+        if new not in EMPOWER_TIER_OPTIONS:
+            return None
+        old = _text(current.get(FIELD_EMPOWER_TIER))
+        return {"from": old, "to": new, "text": f"{old or '(empty)'} -> {new}"}
+    return None
+
+
+def _log_tier_change(opp_id: str, enrollment_id: str, change: dict) -> None:
+    """Stderr audit line. Opp id, enrollment id, and tier option values only."""
+    new = empower_tier_option(change.get("to"))
+    old = empower_tier_option(change.get("from"))
+    if new not in EMPOWER_TIER_OPTIONS:
+        return
+    if old not in EMPOWER_TIER_OPTIONS:
+        old = ""
+    print(
+        f"empower_ghl_sync tier opp={opp_id} enrollment={enrollment_id} from={old} to={new}",
+        file=sys.stderr,
+    )
+
+
 def run_shadow_sync(
     projects: list[dict],
     opps: list[dict],
@@ -499,8 +572,9 @@ def run_shadow_sync(
                 skipped_auto.append({"enrollmentId": enrollment_id, "reason": "auto_create_disabled"})
             continue
         stall = stall_summary(breaches, enrollment_id=enrollment_id, opp_id=_opp_id(opp))
+        current_fields = custom_field_map(opp.get("customFields"))
         desired = desired_fields(project, events_by_enroll.get(enrollment_id), stall=stall, today=today)
-        changes = changed_custom_fields(custom_field_map(opp.get("customFields")), desired)
+        changes = changed_custom_fields(current_fields, desired)
         stage_id = ""
         stage_move = None
         if moves_on:
@@ -528,6 +602,11 @@ def run_shadow_sync(
         put = {"oppId": _opp_id(opp), "enrollmentId": enrollment_id, "body": body}
         if stage_move:
             put["stageMove"] = stage_move
+        tier_change = _tier_change(current_fields, body)
+        if tier_change:
+            put["tierChange"] = tier_change
+            if dry_run:
+                _log_tier_change(put["oppId"], put["enrollmentId"], tier_change)
         puts.append(put)
 
     if auto_create_enabled():
@@ -578,11 +657,24 @@ def run_shadow_sync(
         "forwardStageMovesEnabled": moves_on,
         "mappingFlags": mapping_flags(projects),
         "stageSkips": stage_skips,
+        "tierChanges": [
+            {
+                "oppId": put["oppId"],
+                "enrollmentId": put["enrollmentId"],
+                "from": put["tierChange"]["from"],
+                "to": put["tierChange"]["to"],
+                "text": put["tierChange"]["text"],
+            }
+            for put in puts
+            if isinstance(put.get("tierChange"), dict)
+        ],
     }
     if dry_run or client is None and db is None:
         return plan
     if not dry_run and client is not None:
         for put in puts:
+            if put.get("tierChange"):
+                _log_tier_change(put["oppId"], put["enrollmentId"], put["tierChange"])
             try:
                 client("PUT", f"/opportunities/{put['oppId']}", put["body"])
                 put["sent"] = True

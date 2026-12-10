@@ -308,7 +308,12 @@ def _public_changes(changes: object) -> list[dict]:
     return rows
 
 
-def build_portal_view(payload: dict | None, events: list | None = None, link_health: dict | None = None) -> dict[str, Any]:
+def build_portal_view(
+    payload: dict | None,
+    events: list | None = None,
+    link_health: dict | None = None,
+    rejected: dict | None = None,
+) -> dict[str, Any]:
     """Public view model. Phone, email, and contact keys are not copied."""
     source = payload if isinstance(payload, dict) else {}
     projects = [row for row in source.get("projects") or [] if isinstance(row, dict)]
@@ -344,6 +349,7 @@ def build_portal_view(payload: dict | None, events: list | None = None, link_hea
             "pastWorkscope": past,
             "overdue": overdue,
             "overdueTone": "danger" if overdue > 0 else "",
+            "rejected": int((rejected or {}).get("count") or 0),
         },
         "filters": {
             "Open": open_count,
@@ -358,6 +364,11 @@ def build_portal_view(payload: dict | None, events: list | None = None, link_hea
         "history": _history_rows(source.get("history")),
         "withProgram": stage["withProgram"],
         "linkHealth": link_health if isinstance(link_health, dict) else _empty_link_health(),
+        "rejected": {
+            "rows": list((rejected or {}).get("rows") or []),
+            "count": int((rejected or {}).get("count") or 0),
+            "counts": dict((rejected or {}).get("counts") or {}),
+        },
     }
 
 

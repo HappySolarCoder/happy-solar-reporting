@@ -30,6 +30,7 @@ if str(API_DIR) not in sys.path:
 
 from metrics.empower_portal_metrics import build_portal_view, contains_forbidden_keys, strip_portal_fields
 from metrics.nyhep_hidden_steps import HIDDEN_FIELDS, carry_hidden_steps
+from metrics.nyhep_rejected import load_registry, save_registry, update_registry
 from metrics.nyhep_stage_events import sync_stage_events
 
 
@@ -313,6 +314,12 @@ def upsert_snapshot(db, cleaned: dict, *, now: datetime | None = None) -> dict:
     db.collection(LATEST_COLLECTION).document(LATEST_DOC_ID).set(latest)
     db.collection(SNAPSHOT_COLLECTION).document(cleaned["snapshot"]).set(snapshot_doc)
     sync_stage_events(db, cleaned["projects"], cleaned["snapshot"], cleaned["checkedAt"])
+    try:
+        entries = update_registry(load_registry(db), cleaned["projects"], cleaned["snapshot"])
+        save_registry(db, strip_portal_fields(entries), cleaned["snapshot"], updated_at)
+    except Exception as exc:
+        # The registry is extra. A failure here must not fail the ingest.
+        print(f"empower_portal_ingest rejected_registry skipped {type(exc).__name__}", file=sys.stderr)
     return {
         "ok": True,
         "snapshot": cleaned["snapshot"],

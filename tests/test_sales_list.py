@@ -32,6 +32,9 @@ sales = load_module("sales", METRICS / "sales.py")
 essential = load_module("essential_sales", METRICS / "essential_sales.py")
 sales_list = load_module("sales_list", METRICS / "sales_list.py")
 notes_handler = load_module("sales_list_notes", METRICS / "sales_list_notes.py")
+welcome_handler = load_module(
+    "sales_list_welcome_calls", METRICS / "sales_list_welcome_calls.py"
+)
 nav = load_module("dashboard_nav_sales_list", API / "dashboard_nav.py")
 page = load_module("sales_list_page", API / "sales_list.py")
 index = load_module("hs_index_sales_list", API / "index.py")
@@ -464,9 +467,11 @@ class SalesGrainParityTests(unittest.TestCase):
         self.assertEqual(payload["filters"]["installer"], "essential")
         self.assertEqual(payload["filters"]["salesperson"], "Alex Rivera")
         self.assertIn("dashboardNote", [c["key"] for c in payload["columns"]])
+        self.assertIn("welcomeCall", [c["key"] for c in payload["columns"]])
         self.assertEqual([c["key"] for c in payload["columns"][:3]], ["submissionDate", "client", "installer"])
-        self.assertEqual(payload["columns"][15]["key"], "notes")
-        self.assertEqual(payload["columns"][16]["key"], "dashboardNote")
+        self.assertEqual(payload["columns"][3]["key"], "welcomeCall")
+        self.assertEqual(payload["columns"][16]["key"], "notes")
+        self.assertEqual(payload["columns"][17]["key"], "dashboardNote")
         keys = [column["key"] for column in payload["columns"]]
         self.assertEqual(keys[keys.index("asi") + 1], "asiTyler")
         self.assertEqual(payload["columns"][keys.index("asiTyler")]["label"], "ASI Tyler")
@@ -725,7 +730,12 @@ class ColumnOrderTests(unittest.TestCase):
         self.assertEqual(keys, list(sales_list.SALES_LIST_COLUMN_KEYS))
         self.assertEqual(len(keys), len(set(keys)))
         essential_keys = [key for key, _label in essential.ESSENTIAL_COLUMNS]
-        self.assertEqual(set(keys) - {"dashboardNote", "asiTyler", "saleType"}, set(essential_keys))
+        self.assertEqual(
+            set(keys) - {"dashboardNote", "asiTyler", "saleType", "welcomeCall"},
+            set(essential_keys),
+        )
+        self.assertEqual(keys[3], "welcomeCall")
+        self.assertEqual(dict(sales_list.SALES_LIST_COLUMNS)["welcomeCall"], "Welcome Call")
         self.assertEqual(keys[keys.index("asi") + 1], "asiTyler")
         self.assertEqual(dict(sales_list.SALES_LIST_COLUMNS)["asiTyler"], "ASI Tyler")
         self.assertEqual(essential_keys[0], "submissionDate")
@@ -902,6 +912,38 @@ class NavAndPageTests(unittest.TestCase):
         self.assertIn('id="month"', html)
         self.assertIn("This year", html)
 
+    def test_page_has_welcome_call_panel(self):
+        html = page.render_html()
+        self.assertIn('class="welcome-btn"', html)
+        self.assertIn(">Welcome Call</button>", html)
+        self.assertIn('id="welcomePanel"', html)
+        self.assertIn('id="welcomeOutcome"', html)
+        self.assertIn('id="welcomeNotes"', html)
+        self.assertIn('id="welcomeRisk"', html)
+        self.assertIn('id="welcomeLoggedBy"', html)
+        self.assertIn("/api/metrics/sales_list_welcome_calls", html)
+        self.assertIn("wc-needs", html)
+        self.assertIn("wc-risk-high", html)
+        self.assertIn("Needs call", html)
+        for outcome in sales_list.WELCOME_CALL_OUTCOMES:
+            self.assertIn(f"<option>{outcome}</option>", html)
+        for risk in sales_list.WELCOME_CALL_RISKS:
+            self.assertIn(f"<option>{risk}</option>", html)
+        panel = html[html.find('id="welcomePanel"') : html.find('id="welcomeHistory"')]
+        self.assertNotIn("phone", panel.lower())
+        self.assertNotIn("email", panel.lower())
+        self.assertNotIn("address", panel.lower())
+        opener = html[html.find("function openWelcome") : html.find("async function saveWelcome")]
+        self.assertIn("row.client", opener)
+        self.assertNotIn("row.phone", opener)
+        self.assertNotIn("row.email", opener)
+        self.assertNotIn("row.address", opener)
+        saver = html[html.find("async function saveWelcome") : html.find("async function load")]
+        self.assertIn("loggedBy: loggedBy", saver)
+        self.assertNotIn("phone:", saver)
+        self.assertNotIn("email:", saver)
+        self.assertNotIn("address:", saver)
+
 
 class DispatchTests(unittest.TestCase):
     def test_index_dispatches_sales_list_routes(self):
@@ -916,6 +958,14 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(
             index.dispatch_file("metrics/sales_list_notes"),
             METRICS / "sales_list_notes.py",
+        )
+        self.assertEqual(
+            index.dispatch_route("/api/metrics/sales_list_welcome_calls"),
+            "metrics/sales_list_welcome_calls",
+        )
+        self.assertEqual(
+            index.dispatch_file("metrics/sales_list_welcome_calls"),
+            METRICS / "sales_list_welcome_calls.py",
         )
 
     def test_index_delegates_post_to_notes_handler(self):
@@ -938,6 +988,314 @@ class DispatchTests(unittest.TestCase):
         finally:
             notes_mod.handler.do_POST = orig
             index._MODULE_CACHE.pop(str(METRICS / "sales_list_notes.py"), None)
+
+
+class CountingDb(FakeDb):
+    def __init__(self, notes=None):
+        super().__init__(notes)
+        self.get_all_calls = 0
+        self.point_reads = 0
+
+    def get_all(self, refs):
+        self.get_all_calls += 1
+        return [FakeSnap(ref.id, self.notes.get(ref.id)) for ref in refs]
+
+    def collection(self, name):
+        db = self
+        base = super().collection(name)
+
+        class _Docs(FakeCollection):
+            def document(self, doc_id):
+                doc = FakeDoc(self._store, doc_id)
+                original_get = doc.get
+
+                def counted_get():
+                    db.point_reads += 1
+                    return original_get()
+
+                doc.get = counted_get
+                return doc
+
+        return _Docs(base._store)
+
+
+def _welcome(outcome, risk, logged_by, notes, logged_at, entry_id="e1"):
+    return {
+        "id": entry_id,
+        "loggedBy": logged_by,
+        "loggedAt": logged_at,
+        "outcome": outcome,
+        "notes": notes,
+        "risk": risk,
+    }
+
+
+class WelcomeCallTests(unittest.TestCase):
+    def test_appends_history_in_order_without_wiping_notes(self):
+        db = FakeDb()
+        sales_list.upsert_sales_list_note(db, contact_id="c-ess", note="Keep this")
+        first = sales_list.append_welcome_call(
+            db,
+            contact_id="c-ess",
+            outcome="no answer - attempt 1",
+            risk="low",
+            logged_by="  Evan  ",
+            notes="Left a voicemail\nCall back tomorrow",
+            logged_at="2026-12-01T15:00:00Z",
+        )
+        second = sales_list.append_welcome_call(
+            db,
+            contact_id="c-ess",
+            outcome="Completed",
+            risk="High risk",
+            logged_by="Sam Lee",
+            notes="Wants a follow-up next week",
+            logged_at="2026-12-02T15:00:00Z",
+        )
+        stored = db.notes["c-ess"]["welcomeCalls"]
+        self.assertEqual(stored[0]["outcome"], "No Answer - Attempt 1")
+        self.assertEqual(stored[0]["risk"], "Low risk")
+        self.assertEqual(stored[0]["loggedBy"], "Evan")
+        self.assertEqual(stored[0]["notes"], "Left a voicemail\nCall back tomorrow")
+        self.assertEqual(stored[0]["loggedAt"], "2026-12-01T15:00:00Z")
+        self.assertEqual(stored[1]["outcome"], "Completed")
+        self.assertEqual(stored[1]["risk"], "High risk")
+        self.assertEqual(stored[1]["loggedBy"], "Sam Lee")
+        self.assertEqual(second["latest"]["outcome"], "Completed")
+        self.assertEqual(first["welcomeCalls"][0]["outcome"], "No Answer - Attempt 1")
+        self.assertEqual(len(second["welcomeCalls"]), 2)
+        self.assertNotEqual(stored[0]["id"], stored[1]["id"])
+        self.assertEqual(db.notes["c-ess"]["note"], "Keep this")
+        self.assertNotIn("phone", db.notes["c-ess"])
+        self.assertNotIn("email", db.notes["c-ess"])
+
+        sales_list.upsert_sales_list_overlay(db, contact_id="c-ess", wc="Called", asi_tyler="Yes")
+        self.assertEqual(len(db.notes["c-ess"]["welcomeCalls"]), 2)
+        self.assertEqual(db.notes["c-ess"]["wc"], "Called")
+
+    def test_list_load_batches_welcome_calls_onto_rows(self):
+        db = CountingDb(
+            {
+                "c-ess": {
+                    "contactId": "c-ess",
+                    "note": "Keep this",
+                    "email": "hidden@example.com",
+                    "phone": "+15855550101",
+                    "welcomeCalls": [
+                        _welcome(
+                            "No Answer - Attempt 1",
+                            "Low risk",
+                            "Evan",
+                            "Voicemail",
+                            "2026-12-01T15:00:00Z",
+                            "a",
+                        ),
+                        {
+                            "outcome": "not a real outcome",
+                            "risk": "Low risk",
+                            "loggedBy": "Skip",
+                            "notes": "bad",
+                            "loggedAt": "2026-12-01T16:00:00Z",
+                        },
+                        _welcome(
+                            "No Answer - Attempt 2",
+                            "High risk",
+                            "Evan",
+                            "Still no answer",
+                            "2026-12-03T15:00:00Z",
+                            "b",
+                        ),
+                    ],
+                },
+                "c-mom": {"contactId": "c-mom", "note": ""},
+            }
+        )
+        loaded = sales_list.load_overlays_by_contact_ids(db, ["c-ess", "c-mom", "c-ess", ""])
+        self.assertEqual(db.get_all_calls, 1)
+        self.assertEqual(db.point_reads, 0)
+        self.assertEqual(
+            [call["outcome"] for call in loaded["c-ess"]["welcomeCalls"]],
+            ["No Answer - Attempt 1", "No Answer - Attempt 2"],
+        )
+        self.assertEqual(loaded["c-mom"]["welcomeCalls"], [])
+        self.assertNotIn("hidden@example.com", str(loaded["c-ess"]["welcomeCalls"]))
+
+        original = sales_list.compute_essential_sales
+        sales_list.compute_essential_sales = lambda db, contract, **kwargs: sample_essential_payload()
+        try:
+            payload = sales_list.compute_sales_list(
+                db=db,
+                contract=sales.SalesMetricContract(),
+                timeframe="month",
+                year=2026,
+                month=8,
+                tz="America/New_York",
+            )
+        finally:
+            sales_list.compute_essential_sales = original
+        self.assertEqual(db.get_all_calls, 2)
+        self.assertEqual(db.point_reads, 0)
+        by_id = {row["contactId"]: row for row in payload["rows"]}
+        self.assertEqual(by_id["c-ess"]["welcomeCallOutcome"], "No Answer - Attempt 2")
+        self.assertEqual(by_id["c-ess"]["welcomeCallRisk"], "High risk")
+        self.assertEqual(by_id["c-ess"]["welcomeCallBy"], "Evan")
+        self.assertEqual(len(by_id["c-ess"]["welcomeCalls"]), 2)
+        self.assertEqual(by_id["c-mom"]["welcomeCallOutcome"], "")
+        self.assertEqual(by_id["c-mom"]["welcomeCallRisk"], "")
+        self.assertEqual(by_id["c-roc"]["welcomeCalls"], [])
+        self.assertEqual(payload["contract"]["welcome_calls"]["collection"], "sales_list_notes_v1")
+        self.assertEqual(payload["contract"]["welcome_calls"]["field"], "welcomeCalls")
+        self.assertFalse(payload["contract"]["welcome_calls"]["ghl_writeback"])
+        self.assertEqual(
+            [row["contactId"] for row in sales_list.search_sales_list_rows(payload["rows"], "high risk")],
+            ["c-ess"],
+        )
+        self.assertEqual(
+            [row["contactId"] for row in sales_list.search_sales_list_rows(payload["rows"], "voicemail")],
+            ["c-ess"],
+        )
+
+    def test_rejects_invalid_welcome_call_without_writing(self):
+        db = FakeDb({"c-ess": {"contactId": "c-ess", "note": "Keep"}})
+        with self.assertRaises(ValueError):
+            sales_list.append_welcome_call(
+                db, contact_id="c-ess", outcome="Called", risk="Low risk", logged_by="Evan"
+            )
+        with self.assertRaises(ValueError):
+            sales_list.append_welcome_call(
+                db,
+                contact_id="c-ess",
+                outcome="Completed",
+                risk="Maybe",
+                logged_by="Evan",
+            )
+        with self.assertRaises(ValueError):
+            sales_list.append_welcome_call(
+                db, contact_id="c-ess", outcome="Completed", risk="Low risk", logged_by="  "
+            )
+        with self.assertRaises(ValueError):
+            sales_list.append_welcome_call(
+                db,
+                contact_id="c-ess",
+                outcome="Completed",
+                risk="Low risk",
+                logged_by="Evan",
+                notes="x" * 4001,
+            )
+        with self.assertRaises(ValueError):
+            sales_list.append_welcome_call(
+                db, contact_id="", outcome="Completed", risk="Low risk", logged_by="Evan"
+            )
+        self.assertNotIn("welcomeCalls", db.notes["c-ess"])
+        self.assertEqual(db.notes["c-ess"]["note"], "Keep")
+
+    def test_welcome_post_and_get_hide_customer_contact_fields(self):
+        import io
+        import json
+
+        db = FakeDb(
+            {
+                "c-ess": {
+                    "contactId": "c-ess",
+                    "note": "Keep this",
+                    "email": "secret@example.com",
+                    "phone": "+15855550199",
+                    "address": "12 Secret St",
+                    "welcomeCalls": [
+                        _welcome(
+                            "Completed",
+                            "Medium risk",
+                            "Evan",
+                            "Talked through the install",
+                            "2026-12-01T15:00:00Z",
+                        )
+                    ],
+                }
+            }
+        )
+        original = welcome_handler.get_db
+        welcome_handler.get_db = lambda: db
+        try:
+            inst = welcome_handler.handler.__new__(welcome_handler.handler)
+            inst.path = "/api/metrics/sales_list_welcome_calls?contactId=c-ess"
+            inst.wfile = io.BytesIO()
+            inst.send_response = lambda status: setattr(inst, "status", status)
+            inst.send_header = lambda *_args: None
+            inst.end_headers = lambda: None
+            inst.do_GET()
+            self.assertEqual(inst.status, 200)
+            body = json.loads(inst.wfile.getvalue().decode())
+            encoded = inst.wfile.getvalue().decode()
+            self.assertTrue(body["ok"])
+            self.assertFalse(body["ghl_writeback"])
+            self.assertEqual(body["collection"], "sales_list_notes_v1")
+            self.assertEqual(body["latest"]["outcome"], "Completed")
+            self.assertEqual(body["latest"]["risk"], "Medium risk")
+            self.assertNotIn("phone", body)
+            self.assertNotIn("email", body)
+            self.assertNotIn("address", body)
+            self.assertNotIn("secret@example.com", encoded)
+            self.assertNotIn("+15855550199", encoded)
+            self.assertNotIn("12 Secret St", encoded)
+
+            raw = json.dumps(
+                {
+                    "contactId": "c-ess",
+                    "outcome": "No Answer - Attempt 3",
+                    "risk": "high",
+                    "loggedBy": "Pat Lee",
+                    "notes": "Third try",
+                    "phone": "+15855550199",
+                    "email": "secret@example.com",
+                    "address": "12 Secret St",
+                }
+            ).encode()
+            inst.headers = {"Content-Length": str(len(raw))}
+            inst.rfile = io.BytesIO(raw)
+            inst.wfile = io.BytesIO()
+            inst.do_POST()
+            self.assertEqual(inst.status, 200)
+            saved = json.loads(inst.wfile.getvalue().decode())
+            self.assertEqual(len(saved["welcomeCalls"]), 2)
+            self.assertEqual(saved["welcomeCalls"][0]["outcome"], "Completed")
+            self.assertEqual(saved["latest"]["outcome"], "No Answer - Attempt 3")
+            self.assertEqual(saved["latest"]["loggedBy"], "Pat Lee")
+            self.assertEqual(saved["latest"]["risk"], "High risk")
+            posted = inst.wfile.getvalue().decode()
+            self.assertNotIn("phone", saved)
+            self.assertNotIn("email", saved)
+            self.assertNotIn("address", saved)
+            self.assertNotIn("secret@example.com", posted)
+            self.assertNotIn("+15855550199", posted)
+            self.assertNotIn("12 Secret St", posted)
+            self.assertEqual(db.notes["c-ess"]["email"], "secret@example.com")
+            self.assertEqual(db.notes["c-ess"]["phone"], "+15855550199")
+            self.assertEqual(db.notes["c-ess"]["address"], "12 Secret St")
+            for entry in db.notes["c-ess"]["welcomeCalls"]:
+                self.assertNotIn("phone", entry)
+                self.assertNotIn("email", entry)
+                self.assertNotIn("address", entry)
+
+            raw_bad = json.dumps(
+                {
+                    "contactId": "c-ess",
+                    "outcome": "Nope",
+                    "risk": "Low risk",
+                    "loggedBy": "Pat Lee",
+                    "phone": "+15855550199",
+                }
+            ).encode()
+            inst.headers = {"Content-Length": str(len(raw_bad))}
+            inst.rfile = io.BytesIO(raw_bad)
+            inst.wfile = io.BytesIO()
+            inst.do_POST()
+            self.assertEqual(inst.status, 400)
+            error_body = inst.wfile.getvalue().decode()
+            self.assertNotIn("+15855550199", error_body)
+            self.assertIn("outcome", error_body)
+            self.assertEqual(len(db.notes["c-ess"]["welcomeCalls"]), 2)
+        finally:
+            welcome_handler.get_db = original
 
 
 if __name__ == "__main__":

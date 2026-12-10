@@ -145,6 +145,10 @@ FIELD_ENROLLMENT_ID = "Anddcx3E00WOhrNyD9mX"
 # Already set on some Empower+ opportunities. The NYHEP sync must not write it.
 FIELD_EMPOWER_YES = "2RWH7mHStfeZG6Um6Po5"
 FIELD_PROGRAM = "r0Ku4yXPNmUMjbj9DXpq"
+# Opportunity custom field "Empower Tier" (SINGLE_OPTIONS: Tier 1, Tier 3).
+# The sync writes this opportunity field only. It is not the contact field
+# that happens to share the name.
+FIELD_EMPOWER_TIER = "iAnc1oufbV4g8NEIZfDu"
 FIELD_STEP = "T9eP2boFDKqp7sHecIes"
 FIELD_STEP_STATUS = "km1ObkgiiCJLg8U6WUby"
 FIELD_ENROLLMENT_STATUS = "2naIgZipnkHXbGHWy0oC"
@@ -162,6 +166,7 @@ FIELD_FUNDED_DATE = "reAn5xXiIGrN4HJhlLrD"
 FIELD_PAID_DATE = "0rQeH6QfLgYeYCS6d7Me"
 
 PROGRAM_OPTIONS = ("EmPower+", "Comfort Home", "REA")
+EMPOWER_TIER_OPTIONS = ("Tier 1", "Tier 3")
 STATUS_OPTIONS = ("Open", "Closed", "Cancelled")
 WITH_OPTIONS = ("Us", "Program", "Unclear")
 TRADE_OPTIONS = ("A Happy Day LLC", "Essential Homes LLC")

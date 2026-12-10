@@ -984,9 +984,9 @@ NAV_GROUPS = (
         "PROJECT MANAGEMENT",
         (
             (
-                "project_management_hub",
-                "Project Hub",
-                "/api/project_management_hub",
+                "momentum_pipeline",
+                "Momentum Pipeline",
+                "/api/momentum_pipeline",
             ),
             (
                 "hold_cancelled",
@@ -1068,7 +1068,7 @@ EMBED_MENUS = (
         "Proj. Man.",
         "proj-man",
         (
-            "project_management_hub",
+            "momentum_pipeline",
             "hold_cancelled",
             "diamond_opp_list",
             "sales_list",

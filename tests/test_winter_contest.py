@@ -77,7 +77,7 @@ UNCHANGED_GROUPS = {
         "fma_commissions",
     ),
     "PROJECT MANAGEMENT": (
-        "project_management_hub",
+        "momentum_pipeline",
         "hold_cancelled",
     ),
     "INBOUND": (

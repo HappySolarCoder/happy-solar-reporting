@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NAV_PATH = ROOT / "api" / "dashboard_nav.py"
 
-PM_HUB_URL = "/api/project_management_hub"
+PM_HUB_URL = "/api/momentum_pipeline"
 HOLD_CANCELLED_URL = "/api/hold_cancelled"
 
 
@@ -51,7 +51,7 @@ class DashboardNavProjectManagementTests(unittest.TestCase):
         self.assertNotIn("Inbound CAC", html)
 
     def test_project_management_dropdown_is_active_for_either_child(self):
-        hub_html = render_dashboard_nav("project_management_hub")
+        hub_html = render_dashboard_nav("momentum_pipeline")
         hold_html = render_dashboard_nav("hold_cancelled")
         self.assertIn("PROJECT MANAGEMENT", hub_html)
         self.assertIn(PM_HUB_URL, hub_html)
@@ -60,7 +60,7 @@ class DashboardNavProjectManagementTests(unittest.TestCase):
         self.assertIn('class="navlink active"', hold_html)
         self.assertNotIn("navbtn", hub_html)
         self.assertIn(f'href="{PM_HUB_URL}"', hub_html)
-        self.assertIn("Project Hub", hub_html)
+        self.assertIn("Momentum Pipeline", hub_html)
         self.assertIn("Hold / Cancelled", hold_html)
 
     def test_sales_menu_includes_sc_overview(self):
@@ -263,7 +263,7 @@ class DashboardNavProjectManagementTests(unittest.TestCase):
         self.assertEqual(
             pm_keys,
             (
-                "project_management_hub",
+                "momentum_pipeline",
                 "hold_cancelled",
                 "diamond_opp_list",
                 "sales_list",
@@ -272,7 +272,7 @@ class DashboardNavProjectManagementTests(unittest.TestCase):
         sidebar_pm = next(items for label, items in nav.NAV_GROUPS if label == "PROJECT MANAGEMENT")
         self.assertEqual(
             [key for key, _title, _href in sidebar_pm],
-            ["project_management_hub", "hold_cancelled"],
+            ["momentum_pipeline", "hold_cancelled"],
         )
         plan = nav.embed_menu_plan()
         pm_rows = next(rows for label, _slug, rows in plan if label == "Proj. Man.")

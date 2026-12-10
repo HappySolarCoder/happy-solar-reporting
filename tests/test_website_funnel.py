@@ -288,9 +288,9 @@ class WebsiteFunnelNavTests(unittest.TestCase):
         self.assertNotIn('summary class="navbtn active"', html)
 
     def test_pm_dropdown_still_active_for_hub(self):
-        html = nav.render_dashboard_nav("project_management_hub")
+        html = nav.render_dashboard_nav("momentum_pipeline")
         self.assertIn("navlink active", html)
-        self.assertIn("Project Hub", html)
+        self.assertIn("Momentum Pipeline", html)
         self.assertIn("Website Funnel", html)
 
 

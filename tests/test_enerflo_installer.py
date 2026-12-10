@@ -792,6 +792,7 @@ if added:
                 ("/api/analyst_mirror?collections=raydar_leads_v1,kixie_calls,monday_projects_v1&reconcile=1", "45 13 * * 0"),
                 ("/api/web_funnel_rollup", "15 13 * * *"),
                 ("/api/marketing_attribution_sync", "45 11 * * *"),
+                ("/api/momentum_pipeline_ingest", "10 11-17 * * *"),
             ],
         )
         self.assertEqual(vercel["functions"]["api/index.py"]["includeFiles"], "api/**")

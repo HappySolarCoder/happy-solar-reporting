@@ -191,7 +191,8 @@ class PageShellTests(unittest.TestCase):
     def test_nav_keys_and_paths(self):
         groups = dict(nav.NAV_GROUPS)
         items = dict((key, href) for key, _title, href in groups["PROJECT MANAGEMENT"])
-        self.assertEqual(items["project_management_hub"], "/api/project_management_hub")
+        self.assertEqual(items["momentum_pipeline"], "/api/momentum_pipeline")
+        self.assertNotIn("project_management_hub", items)
         self.assertEqual(items["hold_cancelled"], "/api/hold_cancelled")
 
     def test_pages_are_iframe_safe_and_use_ops_shell(self):

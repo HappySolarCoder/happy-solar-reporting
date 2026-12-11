@@ -432,8 +432,8 @@ class IngestTests(unittest.TestCase):
         self.assertNotIn("stageChanges", db.docs[(ingest.SNAPSHOT_COLLECTION, "2026-11-17_pm")])
         event_docs = [key for key in db.docs if key[0] == "nyhep_empower_stage_events"]
         self.assertEqual(len(event_docs), len(FIXTURE["projects"]))
-        # Two latest/snapshot writes per post, plus one event document per enrollment on the first post only.
-        self.assertEqual(len(db.writes), 4 + len(FIXTURE["projects"]))
+        # Two latest/snapshot writes and one registry write per post, plus one event document per enrollment on the first post only.
+        self.assertEqual(len(db.writes), 6 + len(FIXTURE["projects"]))
 
     def test_dropped_row_is_carried_at_its_hidden_step(self):
         from metrics.nyhep_hidden_steps import NYHEP_NEXT_STEP

@@ -15,6 +15,7 @@ the only viewers.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -76,7 +77,35 @@ def load_view() -> dict:
     events = load_recent_events(db, payload)
     from metrics.empower_linker import link_health_for_portal
 
-    return build_portal_view(payload, events, link_health=link_health_for_portal(db, payload))
+    return build_portal_view(
+        payload,
+        events,
+        link_health=link_health_for_portal(db, payload),
+        rejected=load_rejected(db, payload, events),
+    )
+
+
+def load_rejected(db, payload: dict, events: list) -> dict:
+    """Rejected rows for the page. A failure leaves the section empty, not the page broken."""
+    try:
+        from metrics.empower_ids import GHL_STAGE_NAME
+        from metrics.empower_linker import load_empower_opps, load_links
+        from metrics.nyhep_rejected import build_rejected_view, load_registry
+
+        view = build_rejected_view(
+            payload,
+            load_registry(db),
+            events,
+            load_links(db),
+            load_empower_opps(db),
+            location_id=os.environ.get("GHL_LOCATION_ID", ""),
+            stage_names=GHL_STAGE_NAME,
+        )
+        view.pop("registry", None)
+        return view
+    except Exception as exc:
+        print(f"empower_portal rejected_unavailable {type(exc).__name__}", file=sys.stderr)
+        return {"rows": [], "count": 0, "counts": {}}
 
 
 def _send(handler, status: int, body: bytes, content_type: str, cache_control: str, vary: str | None = None) -> None:
@@ -152,10 +181,11 @@ def render_empower_portal_html() -> str:
           <div class="kpi"><div class="label">Closed (completed)</div><div class="number" id="closedValue">—</div></div>
           <div class="kpi"><div class="label">Cancelled</div><div class="number" id="cancelledValue">—</div></div>
         </div>
-        <div class="kpis" style="--n:3">
+        <div class="kpis" style="--n:4">
           <div class="kpi"><div class="label">Waiting on us</div><div class="number" id="waitingValue">—</div><div class="sub">__WAITING_DETAIL__</div></div>
           <div class="kpi"><div class="label">Past workscope</div><div class="number" id="pastValue">—</div><div class="sub">Open projects after Workscope Submission</div></div>
           <div class="kpi"><div class="label">Overdue</div><div class="number" id="overdueValue">—</div><div class="sub">Waiting on us, due before the snapshot date</div></div>
+          <div class="kpi"><div class="label">Rejected</div><div class="number" id="rejectedValue">—</div><div class="sub">Declined, cancelled, or dropped off the portal</div></div>
         </div>
         <section class="panel ep-panel" id="changesPanel" hidden>
           <div class="panel-head"><h2>Changed since the last check</h2></div>
@@ -185,6 +215,16 @@ def render_empower_portal_html() -> str:
             <table>
               <thead><tr><th>Enroll #</th><th>Customer</th><th>Step</th><th>Due</th></tr></thead>
               <tbody id="waitingBody"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="panel" id="rejectedPanel">
+          <div class="panel-head"><h2>Rejected</h2></div>
+          <div class="panel-body tablewrap">
+            <p class="subtitle" id="rejectedNote"></p>
+            <table>
+              <thead><tr><th>Enroll #</th><th>Customer</th><th>Why listed</th><th>Last stage</th><th>Status</th><th>Date</th><th>Reason</th><th>GHL</th></tr></thead>
+              <tbody id="rejectedBody"></tbody>
             </table>
           </div>
         </section>
@@ -428,6 +468,33 @@ __BLOOM_FRAME__
         }).catch(function () {});
       }
 
+      function renderRejected() {
+        const rejected = (latest && latest.rejected) || {};
+        const rows = rejected.rows || [];
+        const counts = rejected.counts || {};
+        document.getElementById("rejectedValue").textContent = String(rejected.count == null ? 0 : rejected.count);
+        document.getElementById("rejectedNote").textContent = rows.length
+          ? "Kept on file even after the portal stops listing a customer. Rejected in portal: " + (counts.status || 0) + ". Dropped off portal: " + (counts.dropped || 0) + ". Lost in GHL with no enrollment: " + (counts.ghl_lost || 0) + "."
+          : "No rejected, cancelled, or dropped enrollments right now.";
+        const body = document.getElementById("rejectedBody");
+        body.innerHTML = rows.length ? rows.map(function (row) {
+          const ghl = row.ghlUrl
+            ? '<a href="' + esc(row.ghlUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(row.ghlOppId) + "</a>" + (row.ghlStatus ? " (" + esc(row.ghlStatus) + (row.ghlStage ? ", " + esc(row.ghlStage) : "") + ")" : "")
+            : "No GHL opp linked";
+          const cells = [
+            esc(row.id),
+            esc(row.customer),
+            cell(row.kindLabel, row.kind === "dropped" ? "warning" : "danger"),
+            esc(row.step || "—"),
+            esc(row.status || "—"),
+            esc(row.dateLabel) + " " + esc(row.date || "—"),
+            esc(row.reason),
+            ghl
+          ];
+          return "<tr>" + cells.map(function (item) { return "<td>" + item + "</td>"; }).join("") + "</tr>";
+        }).join("") : '<tr><td colspan="8">Nothing to show.</td></tr>';
+      }
+
       function renderLinkHealth() {
         const health = (latest && latest.linkHealth) || {};
         const stale = document.getElementById("linkStale");
@@ -484,6 +551,7 @@ __BLOOM_FRAME__
         document.getElementById("closedValue").textContent = metrics.closed == null ? "—" : String(metrics.closed);
         document.getElementById("cancelledValue").textContent = metrics.cancelled == null ? "—" : String(metrics.cancelled);
         document.getElementById("waitingValue").textContent = metrics.waitingOnUs == null ? "—" : String(metrics.waitingOnUs);
+        document.getElementById("rejectedValue").textContent = metrics.rejected == null ? "—" : String(metrics.rejected);
         document.getElementById("pastValue").textContent = metrics.pastWorkscope == null ? "—" : String(metrics.pastWorkscope);
         const overdue = document.getElementById("overdueValue");
         overdue.textContent = metrics.overdue == null ? "—" : String(metrics.overdue);
@@ -513,6 +581,7 @@ __BLOOM_FRAME__
         });
         renderFilters();
         renderEnrollments();
+        renderRejected();
         renderLinkHealth();
         fill("historyBody", latest.history || [], function (row) {
           return [esc(row.checkedAt), esc(row.total), esc(row.open), esc(row.closed), esc(row.cancelled), esc(row.changeCount)];

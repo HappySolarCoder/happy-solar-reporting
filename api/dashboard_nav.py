@@ -993,6 +993,7 @@ NAV_GROUPS = (
                 "Hold / Cancelled",
                 "/api/hold_cancelled",
             ),
+            ("empower_portal", "EmPower+ Portal", "/api/empower_portal"),
         ),
     ),
     (
@@ -1016,7 +1017,6 @@ NAV_GROUPS = (
             ("sale_cancellation_report", "Sale Cancellations", "/api/sale_cancellation_report"),
             ("bot_kpi_scorecard", "Bot KPI Scorecard", "/api/bot_kpi_scorecard"),
             ("settings", "Admin Settings", "/api/settings"),
-            ("empower_portal", "EmPower+ Portal", "/api/empower_portal"),
             ("winter_contest", "Winter Contest", "/api/winter_contest"),
             ("christmas_contest", "Christmas Competition", "/api/christmas_contest"),
         ),
@@ -1070,6 +1070,7 @@ EMBED_MENUS = (
         (
             "momentum_pipeline",
             "hold_cancelled",
+            "empower_portal",
             "diamond_opp_list",
             "sales_list",
         ),
@@ -1088,7 +1089,6 @@ EMBED_MENUS = (
             "sale_cancellation_report",
             "bot_kpi_scorecard",
             "settings",
-            "empower_portal",
             "winter_contest",
             "christmas_contest",
         ),

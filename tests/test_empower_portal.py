@@ -225,21 +225,37 @@ class _FakeSnap:
 
 
 class NavTests(unittest.TestCase):
-    def test_empower_portal_is_in_other_and_embed_labels_stay(self):
+    def test_empower_portal_is_in_project_management_not_other(self):
         labels = [label for label, _slug, _keys in nav.EMBED_MENUS]
         self.assertEqual(labels, ["Company", "Sales", "Lead Gen", "Proj. Man.", "Contests", "Other"])
-        other_nav = next(items for label, items in nav.NAV_GROUPS if label == "OTHER")
-        other_keys = next(keys for label, _slug, keys in nav.EMBED_MENUS if label == "Other")
         entry = ("empower_portal", "EmPower+ Portal", "/api/empower_portal")
-        self.assertIn(entry, other_nav)
-        self.assertIn("empower_portal", other_keys)
+        # Left rail / mobile drawer: under PROJECT MANAGEMENT, gone from OTHER.
+        pm_nav = next(items for label, items in nav.NAV_GROUPS if label == "PROJECT MANAGEMENT")
+        other_nav = next(items for label, items in nav.NAV_GROUPS if label == "OTHER")
+        self.assertIn(entry, pm_nav)
+        self.assertNotIn(entry, other_nav)
+        sidebar_hits = [
+            label for label, items in nav.NAV_GROUPS for key, _t, _h in items if key == "empower_portal"
+        ]
+        self.assertEqual(sidebar_hits, ["PROJECT MANAGEMENT"])
+        # Embedded Data Center top-row dropdowns: under Proj. Man., gone from Other.
+        pm_keys = next(keys for label, _slug, keys in nav.EMBED_MENUS if label == "Proj. Man.")
+        other_keys = next(keys for label, _slug, keys in nav.EMBED_MENUS if label == "Other")
+        self.assertIn("empower_portal", pm_keys)
+        self.assertNotIn("empower_portal", other_keys)
         plan = nav.embed_menu_plan()
+        pm_rows = next(rows for label, _slug, rows in plan if label == "Proj. Man.")
         other_rows = next(rows for label, _slug, rows in plan if label == "Other")
-        self.assertIn(entry, other_rows)
+        self.assertIn(entry, pm_rows)
+        self.assertNotIn(entry, other_rows)
+        # Route unchanged.
+        self.assertEqual(entry[2], "/api/empower_portal")
         html = nav.render_dashboard_nav("empower_portal")
+        self.assertEqual(html.count('href="/api/empower_portal"'), 2)  # rail + embed menu, once each
         self.assertIn('class="navlink active" href="/api/empower_portal"', html)
         self.assertIn("EmPower+ Portal", html)
-        self.assertIn('aria-current="true"', _group_button(html, "Other"))
+        self.assertIn('aria-current="true"', _group_button(html, "Proj. Man."))
+        self.assertNotIn('aria-current="true"', _group_button(html, "Other"))
         self.assertIn(
             'class="oc-embed-link active" href="/api/empower_portal" aria-current="page"',
             html,

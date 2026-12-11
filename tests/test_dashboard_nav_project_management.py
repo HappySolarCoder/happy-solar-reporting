@@ -265,6 +265,7 @@ class DashboardNavProjectManagementTests(unittest.TestCase):
             (
                 "momentum_pipeline",
                 "hold_cancelled",
+                "empower_portal",
                 "diamond_opp_list",
                 "sales_list",
             ),
@@ -272,7 +273,7 @@ class DashboardNavProjectManagementTests(unittest.TestCase):
         sidebar_pm = next(items for label, items in nav.NAV_GROUPS if label == "PROJECT MANAGEMENT")
         self.assertEqual(
             [key for key, _title, _href in sidebar_pm],
-            ["momentum_pipeline", "hold_cancelled"],
+            ["momentum_pipeline", "hold_cancelled", "empower_portal"],
         )
         plan = nav.embed_menu_plan()
         pm_rows = next(rows for label, _slug, rows in plan if label == "Proj. Man.")

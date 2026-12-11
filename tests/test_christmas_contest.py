@@ -51,7 +51,6 @@ OTHER_KEYS = (
     "sale_cancellation_report",
     "bot_kpi_scorecard",
     "settings",
-    "empower_portal",
     "winter_contest",
     "christmas_contest",
 )

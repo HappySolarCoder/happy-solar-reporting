@@ -57,6 +57,36 @@ class FakeDoc:
         self.store.data[(self.coll, self.doc_id)] = json.loads(json.dumps(value, default=str))
 
 
+class FakeQuerySnap:
+    def __init__(self, data):
+        self._data = data
+        self.id = data.get("id", "")
+
+    def to_dict(self):
+        return dict(self._data)
+
+
+class FakeQuery:
+    def __init__(self, store, name, field, op, values):
+        assert op == "in" and len(values) <= 30, (op, len(values))
+        self.store, self.name, self.field, self.values = store, name, field, list(values)
+        self.selected = None
+
+    def select(self, fields):
+        self.selected = list(fields)
+        return self
+
+    def stream(self):
+        self.store.queries.append((self.name, self.field, tuple(self.values)))
+        out = []
+        for row in self.store.rows.get(self.name, []):
+            if row.get(self.field) in self.values:
+                self.store.query_reads += 1
+                data = {k: v for k, v in row.items() if self.selected is None or k in self.selected}
+                out.append(FakeQuerySnap(data))
+        return out
+
+
 class FakeColl:
     def __init__(self, store, name):
         self.store, self.name = store, name
@@ -64,10 +94,15 @@ class FakeColl:
     def document(self, doc_id):
         return FakeDoc(self.store, self.name, doc_id)
 
+    def where(self, field, op, values):
+        return FakeQuery(self.store, self.name, field, op, values)
+
 
 class FakeDb:
-    def __init__(self):
+    def __init__(self, rows=None):
         self.data, self.reads, self.writes = {}, 0, 0
+        self.rows = rows or {}
+        self.queries, self.query_reads = [], 0
 
     def collection(self, name):
         return FakeColl(self, name)
@@ -145,7 +180,7 @@ class RuleTests(unittest.TestCase):
     def test_jeff_rule_on_fixture(self):
         snap = mp.parse_report(fixture_bytes(), FILENAME)
         rows = mp.sa_photo_overdue(snap["projects"], snap["report_date"])
-        self.assertEqual([r["business_days"] for r in rows], [22, 4, 3])
+        self.assertEqual([r["business_days"] for r in rows], [22])
         self.assertTrue(all(r["ops_step"] == "SA Pending Review" for r in rows))
 
     def test_jeff_rule_skips_future_cancelled_and_uploaded(self):
@@ -223,7 +258,7 @@ class RuleTests(unittest.TestCase):
         v = mp.build_view(snap)
         self.assertEqual(v["kpis"]["total_projects"], 107)
         self.assertEqual(v["kpis"]["active_projects"], 74)
-        self.assertEqual(v["kpis"]["sa_photos_overdue"], 3)
+        self.assertEqual(v["kpis"]["sa_photos_overdue"], 1)
         self.assertEqual(sum(r["count"] for r in v["stages"]), 107)
         self.assertEqual(sum(r["count"] for r in v["stip_types"]), 45)
         self.assertEqual(v["stages"][0]["stage"], "Permit Ok, PTI Sent Not Received")
@@ -475,6 +510,378 @@ class PageTests(unittest.TestCase):
         self.assertEqual(body["kpis"]["total_projects"], 107)
         self.assertNotIn("matched_rows", body["missing_sales"])
         self.assertEqual(page_mod.json_view(None, coach)["report_date"], "")
+
+
+class JeffRequests1214Tests(unittest.TestCase):
+    """Jeff Salas requests of 2026-12-14 (items 1-3)."""
+
+    # Item 1: SA photo rule at 5 business days
+    def test_sa_threshold_is_five(self):
+        self.assertEqual(mp.JEFF_SA_BUSINESS_DAYS, 5)
+
+    def test_sa_boundary_four_hidden_five_shown(self):
+        base = {"customer": "A B", "rep": "R", "sale_date": "2026-11-01", "ops_step": "SA Pending Review", "section": "Pre-Install Pipeline"}
+        rows = [
+            {**base, "project_number": "four", "sa_date": "2026-12-03"},
+            {**base, "project_number": "five", "sa_date": "2026-12-02"},
+        ]
+        self.assertEqual(mp.business_days_between("2026-12-03", "2026-12-10"), 4)
+        self.assertEqual(mp.business_days_between("2026-12-02", "2026-12-10"), 5)
+        out = mp.sa_photo_overdue(rows, "2026-12-10")
+        self.assertEqual([(r["project_number"], r["business_days"]) for r in out], [("five", 5)])
+
+    def test_sa_fixture_rows_are_five_plus(self):
+        snap = mp.parse_report(fixture_bytes(), FILENAME)
+        loose = mp.sa_photo_overdue(snap["projects"], snap["report_date"], threshold=0)
+        strict = mp.sa_photo_overdue(snap["projects"], snap["report_date"])
+        self.assertEqual(strict, [r for r in loose if r["business_days"] >= 5])
+        self.assertTrue(strict)
+
+    def test_sa_html_says_five_plus(self):
+        html = page_mod.render_momentum_pipeline_html()
+        self.assertIn("Survey done, no photos 5+ bus. days", html)
+        self.assertIn("5+ full business days", html)
+        self.assertNotIn("__JEFF__", html)
+
+    # Item 2: missing-sales dashboard exclusions
+    def test_missing_sales_exclusions(self):
+        import copy
+
+        excluded = ["nGkRrR7FeQGl1GBUOrPi", "C999TfNfnC3WsbnmyZvo", "ZdPEtc2fNR1ew8pReywM", "PoarLnMtUe78JTxExQQy", "PGCOFDEvD2hsfFe0yxbZ"]
+        self.assertEqual(sorted(mp.MISSING_SALES_DASHBOARD_EXCLUSIONS), sorted(excluded))
+        missing = [{"contact_id": cid, "customer": "X", "sold_date": "2026-11-01", "possible_project": "TPP-1"} for cid in excluded]
+        missing.append({"contact_id": "other", "customer": "Keep Me", "sold_date": "2026-11-20", "possible_project": ""})
+        snap = {
+            "report_date": "2026-12-11",
+            "projects": [],
+            "missing_sales": {
+                "missing": missing,
+                "missing_with_possible_row": 5,
+                "matched": 3,
+                "waiting": [{"contact_id": "w"}],
+                "matched_rows": [{"contact_id": "m", "project_number": "P", "match": "exact"}],
+            },
+        }
+        before = copy.deepcopy(snap)
+        db = FakeDb()
+        v = mp.build_view(snap)
+        self.assertEqual([m["contact_id"] for m in v["missing_sales"]["missing"]], ["other"])
+        self.assertEqual(v["kpis"]["missing_sales"], 1)
+        self.assertEqual(v["missing_sales"]["missing_with_possible_row"], 0)
+        self.assertEqual(v["missing_sales"]["excluded"], 5)
+        self.assertEqual(v["missing_sales"]["matched"], 3)
+        self.assertEqual(v["missing_sales"]["waiting"], [{"contact_id": "w"}])
+        self.assertNotIn("matched_rows", v["missing_sales"])
+        self.assertEqual(snap, before)
+        self.assertEqual((db.reads, db.writes), (0, 0))
+
+    def test_missing_sales_only_excluded_gives_empty_list(self):
+        snap = {"report_date": "2026-12-11", "projects": [], "missing_sales": {"missing": [{"contact_id": "PGCOFDEvD2hsfFe0yxbZ"}]}}
+        v = mp.build_view(snap)
+        self.assertEqual(v["missing_sales"]["missing"], [])
+        self.assertEqual(v["kpis"]["missing_sales"], 0)
+
+    # Item 3: stips sorts, Sale date, Design Complete aging
+    def test_stips_carry_sale_date_and_days_in_stage(self):
+        snap = mp.parse_report(fixture_bytes(), FILENAME)
+        mp.carry_stage_since(snap["projects"], None, snap["report_date"])
+        by_number = {p["project_number"]: p for p in snap["projects"]}
+        v = mp.build_view(snap)
+        self.assertTrue(v["stips"])
+        for s in v["stips"]:
+            for key in ("sale_date", "stage_since", "stage_since_basis", "days_in_stage", "aging"):
+                self.assertIn(key, s)
+            p = by_number.get(s["project_number"])
+            if p:
+                self.assertEqual(s["sale_date"], p["sale_date"])
+                self.assertEqual(s["stage_since"], p["stage_since"])
+                self.assertEqual(s["days_in_stage"], mp._days(p["stage_since"], snap["report_date"]))
+        # No stage is literally "Design Complete" on the report: nothing colored.
+        self.assertEqual([s for s in v["stips"] if s["aging"]], [])
+
+    def test_stips_html_has_sorts_and_sale_date(self):
+        html = page_mod.render_momentum_pipeline_html()
+        self.assertIn('<select id="stipTypeSort"', html)
+        self.assertIn('<select id="stipSaleSort"', html)
+        self.assertIn("Report order", html)
+        self.assertIn("Newest first", html)
+        self.assertIn("Oldest first", html)
+        self.assertIn('<th>Rep</th><th>Sale date</th><th>Stage</th><th class="mp-num">Days in stage</th><th>Active stips</th>', html)
+        self.assertIn("mp-age-yellow", html)
+        self.assertIn("mp-age-red", html)
+        self.assertNotIn("__AGING_", html)
+
+    def test_design_complete_aging_thresholds(self):
+        self.assertEqual(mp.DESIGN_COMPLETE_AGING_STAGE, "Design Complete")
+        f = mp.design_complete_aging
+        self.assertEqual(f("Design Complete", 7), "")
+        self.assertEqual(f("Design Complete", 8), "yellow")
+        self.assertEqual(f("Design Complete", 21), "yellow")
+        self.assertEqual(f("Design Complete", 22), "red")
+        self.assertEqual(f("  design complete ", 30), "red")
+        self.assertEqual(f("Design Not Complete", 30), "")
+        self.assertEqual(f("SA Scheduled", 30), "")
+        self.assertEqual(f("Design Complete", None), "")
+
+    def test_design_complete_aging_in_view(self):
+        snap = {
+            "report_date": "2026-12-30",
+            "projects": [
+                {"project_number": "Y", "ops_step": "Design Complete", "stage_since": "2026-12-22", "sale_date": "2026-11-01"},
+                {"project_number": "R", "ops_step": "Design Complete", "stage_since": "2026-12-08", "sale_date": "2026-10-01"},
+                {"project_number": "N", "ops_step": "Design Complete", "stage_since": "2026-12-23"},
+                {"project_number": "O", "ops_step": "Design Not Complete", "stage_since": "2026-11-01"},
+            ],
+            "stips": [{"project_number": n, "ops_step": o, "active_stips": ["Deed"]} for n, o in (("Y", "Design Complete"), ("R", "Design Complete"), ("N", "Design Complete"), ("O", "Design Not Complete"))],
+        }
+        v = mp.build_view(snap)
+        self.assertEqual({s["project_number"]: (s["days_in_stage"], s["aging"]) for s in v["stips"]},
+                         {"Y": (8, "yellow"), "R": (22, "red"), "N": (7, ""), "O": (59, "")})
+        self.assertEqual(next(s for s in v["stips"] if s["project_number"] == "Y")["sale_date"], "2026-11-01")
+
+
+CANCELLED_BUFFALO = "adf3106e-d371-47ff-ab9e-6f7f33ecf415"
+SOLD_BUFFALO = "7981f111-73f2-4593-9662-6b95d99bf51a"
+
+
+def retention_db():
+    return FakeDb(rows={
+        "ghl_contacts_v2": [
+            {"id": "c-sold", "firstName": "Bob", "lastName": "Sold", "phone": "+15550000", "email": "x@y.z",
+             "customFields": [{"id": "P9oBjgbZjJdeE0OkBj9T", "value": "2026-10-01T04:00:00.000Z"}]},
+            {"id": "c-open", "firstName": "Devin", "lastName": "Open", "customFields": []},
+            {"id": "c-other-person", "firstName": "Zed", "lastName": "Open", "customFields": []},
+        ],
+        "ghl_opportunities_v2": [
+            {"id": "o1", "contactId": "c-cancel", "pipelineId": "p1", "pipelineStageId": CANCELLED_BUFFALO, "status": "lost"},
+            {"id": "o1d", "contactId": "c-cancel", "pipelineId": "p1", "pipelineStageId": SOLD_BUFFALO, "deleted": True},
+            {"id": "o2", "contactId": "c-sold", "pipelineId": "p1", "pipelineStageId": SOLD_BUFFALO, "status": "won"},
+            {"id": "o3", "contactId": "c-open", "pipelineId": "p1", "pipelineStageId": "stage-demo", "status": "open"},
+        ],
+        "ghl_pipelines_v2": [
+            {"id": "p1", "stages": [{"id": "stage-demo", "name": "Demo-Negotiating"}, {"id": SOLD_BUFFALO, "name": "Sold"}]},
+        ],
+    })
+
+
+def retention_snapshot():
+    ret = {"section": "Retention / Cancelled", "ops_step": "Retention"}
+    return {
+        "report_date": "2026-12-11",
+        "projects": [
+            {**ret, "project_number": "R-CANCEL", "customer": "Alice Cancel", "sale_date": "2026-11-01"},
+            {**ret, "project_number": "R-SOLD", "customer": "Bob Sold", "sale_date": "2026-10-02"},
+            {**ret, "project_number": "R-OTHER", "customer": "Devin Open", "sale_date": "2026-09-15"},
+            {**ret, "project_number": "R-NONE", "customer": "Nobody Home", "sale_date": "2026-09-01"},
+            {"section": "Pre-Install Pipeline", "ops_step": "SA Scheduled", "project_number": "ACTIVE", "customer": "Bob Sold", "sale_date": "2026-10-02"},
+        ],
+        "missing_sales": {"missing": [], "matched_rows": [{"contact_id": "c-cancel", "project_number": "R-CANCEL", "match": "exact"}]},
+    }
+
+
+class RetentionCheckTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 11, 14, 0, tzinfo=timezone.utc)
+
+    def test_cancelled_stage_ids_come_from_sales_cancellations(self):
+        sold, cancelled = ingest_mod._stage_id_sets()
+        self.assertIn(CANCELLED_BUFFALO, cancelled)
+        self.assertIn(SOLD_BUFFALO, sold)
+        self.assertEqual(len(cancelled), 4)
+
+    def test_retention_projects_map_to_ghl_stage(self):
+        db = retention_db()
+        out = ingest_mod.retention_check(db, retention_snapshot(), now=self.NOW)
+        rows = {r["project_number"]: r for r in out["rows"]}
+        self.assertEqual(sorted(rows), ["R-CANCEL", "R-NONE", "R-OTHER", "R-SOLD"])  # ACTIVE is not Retention
+        self.assertEqual((rows["R-CANCEL"]["ghl_stage"], rows["R-CANCEL"]["flag"], rows["R-CANCEL"]["contact_id"]), ("Sale Cancelled", False, "c-cancel"))
+        self.assertEqual(rows["R-CANCEL"]["match"], "sale:exact")
+        self.assertEqual((rows["R-SOLD"]["ghl_stage"], rows["R-SOLD"]["flag"], rows["R-SOLD"]["contact_id"]), ("Sold", True, "c-sold"))
+        self.assertEqual(rows["R-SOLD"]["match"], "exact")
+        self.assertEqual((rows["R-OTHER"]["ghl_stage"], rows["R-OTHER"]["flag"], rows["R-OTHER"]["contact_id"]), ("Demo-Negotiating", True, "c-open"))
+        self.assertTrue(rows["R-OTHER"]["uncertain"])  # name only, no sold date
+        self.assertEqual((rows["R-NONE"]["ghl_stage"], rows["R-NONE"]["flag"], rows["R-NONE"]["contact_id"]), ("not found", True, None))
+        self.assertEqual(out["flagged"], 3)
+        self.assertEqual(out["total"], 4)
+
+    def test_retention_check_is_bounded_read_only_and_has_no_contact_info(self):
+        db = retention_db()
+        out = ingest_mod.retention_check(db, retention_snapshot(), now=self.NOW)
+        self.assertEqual(db.writes, 0)
+        self.assertEqual(db.reads, 0)
+        # lastName: one query per 30 distinct spellings (typo candidates included);
+        # opportunities and pipelines: one query each here.
+        snap = retention_snapshot()
+        linked = {r["project_number"] for r in snap["missing_sales"]["matched_rows"]}
+        spellings = {v for p in snap["projects"] if mp.is_retention(p) and p["project_number"] not in linked
+                     for v in mp.last_name_variants(p["customer"])}
+        contact_queries = [q for q in db.queries if q[0] == "ghl_contacts_v2"]
+        self.assertEqual(len(contact_queries), -(-len(spellings) // 30))
+        self.assertEqual(len(db.queries), len(contact_queries) + 2)
+        self.assertEqual({q[0] for q in db.queries}, {"ghl_contacts_v2", "ghl_opportunities_v2", "ghl_pipelines_v2"})
+        text = json.dumps(out).lower()
+        for word in ("phone", "email", "address", "+1555", "x@y.z"):
+            self.assertNotIn(word, text)
+
+    def test_ingest_stores_retention_check(self):
+        db = retention_db()
+        loader = lambda d, s: ingest_mod.retention_check(d, s, now=self.NOW)
+        out = ingest_mod.ingest(db, fixture_bytes(), FILENAME, {"kind": "upload"}, sales_loader=no_sales, retention_loader=loader, now=self.NOW)
+        self.assertEqual(out["writes"], 2)
+        self.assertEqual(db.writes, 2)
+        self.assertEqual(sorted(db.data), [("momentum_pipeline_snapshots_v1", "2026-12-10"), ("momentum_pipeline_v1", "latest")])
+        stored = db.data[("momentum_pipeline_v1", "latest")]
+        retention = [p for p in stored["projects"] if p["ops_step"] == "Retention"]
+        rows = stored["retention_check"]["rows"]
+        self.assertEqual(sorted(r["project_number"] for r in rows), sorted(p["project_number"] for p in retention))
+        self.assertEqual(len(rows), len({r["project_number"] for r in rows}))
+        self.assertTrue(all(r["flag"] and r["ghl_stage"] == "not found" for r in rows))
+        self.assertEqual(out["retention_flagged"], len(retention))
+
+    def test_retention_failure_still_saves_report(self):
+        def boom(*_a):
+            raise RuntimeError("mirror down")
+
+        db = FakeDb()
+        out = ingest_mod.ingest(db, fixture_bytes(), FILENAME, {"kind": "upload"}, sales_loader=no_sales, retention_loader=boom, now=self.NOW)
+        self.assertEqual(out["writes"], 2)
+        self.assertEqual(out["projects"], 107)
+        stored = db.data[("momentum_pipeline_v1", "latest")]
+        self.assertEqual(stored["retention_check"], {"error": "retention_unavailable"})
+        v = mp.build_view(stored)
+        self.assertFalse(v["retention_check"]["available"])
+        self.assertIsNone(v["kpis"]["retention_flagged"])
+
+    def test_old_snapshot_renders_not_available(self):
+        snap = mp.parse_report(fixture_bytes(), FILENAME)
+        mp.carry_stage_since(snap["projects"], None, snap["report_date"])
+        self.assertNotIn("retention_check", snap)
+        coach = type("I", (), {"role": "coach"})()
+        body = page_mod.json_view(snap, coach)
+        self.assertEqual(body["retention_check"], {"available": False})
+        html = page_mod.render_momentum_pipeline_html()
+        self.assertIn("Retention vs GHL", html)
+        self.assertIn("Retention check not available for this report.", html)
+
+    def test_view_with_check_counts_flags(self):
+        snap = retention_snapshot()
+        snap["retention_check"] = ingest_mod.retention_check(retention_db(), snap, now=self.NOW)
+        v = mp.build_view(snap)
+        self.assertTrue(v["retention_check"]["available"])
+        self.assertEqual(v["retention_check"]["total"], 4)
+        self.assertEqual(v["retention_check"]["flagged"], 3)
+        self.assertEqual(v["kpis"]["retention_flagged"], 3)
+
+    def test_view_reads_stay_one(self):
+        db = FakeDb()
+        db.data[("momentum_pipeline_v1", "latest")] = retention_snapshot()
+        with mock.patch.object(ingest_mod, "get_db", return_value=db):
+            snap = page_mod.load_snapshot()
+            page_mod.json_view(snap, type("I", (), {"role": "coach"})())
+        self.assertEqual((db.reads, db.writes, len(db.queries)), (1, 0, 0))
+
+    def test_no_ghl_write_calls_in_momentum_code(self):
+        for path in (API / "momentum_pipeline_ingest.py", API / "momentum_pipeline.py", API / "metrics" / "momentum_pipeline_report.py"):
+            src = path.read_text()
+            for needle in ("leadconnectorhq", "requests.post", "requests.put", "method=\"PUT\"", "method=\"POST\"", ".delete(", "batch(", "transaction("):
+                self.assertNotIn(needle, src, (path.name, needle))
+
+
+class RetentionFuzzyLastNameTests(unittest.TestCase):
+    """GHL lastName spelled differently from the report (apostrophe, one-letter typo)."""
+
+    NOW = datetime(2026, 12, 11, 14, 0, tzinfo=timezone.utc)
+
+    def test_variants_include_apostrophe_free_and_typo_spellings(self):
+        oc = mp.last_name_variants("Gannon O'Connor")
+        self.assertIn("O'Connor", oc)
+        self.assertIn("Oconnor", oc)
+        self.assertIn("OConnor", oc)
+        self.assertIn("oconnor", oc)
+        dz = mp.last_name_variants("Kevin Dzimian")
+        self.assertIn("Dzimian", dz)
+        self.assertIn("Dzimiam", dz)
+        self.assertIn("Dzimain", dz)  # transposition
+        self.assertIn("Dzimin", dz)   # deletion
+        self.assertEqual(mp.last_name_variants("Mary Smith-Jones")[:1], ["Smith-Jones"])
+        self.assertIn("Jones", mp.last_name_variants("Mary Smith-Jones"))
+
+    def test_variant_list_is_bounded(self):
+        for name in ("Ann Christopherson", "Bartholomew Vanderwoodsenberg", "Gannon O'Connor", "Kevin Dzimian", "Mary Smith-Jones"):
+            v = mp.last_name_variants(name)
+            self.assertEqual(len(v), len(set(v)))
+            self.assertLessEqual(len(v), 45, name)
+        self.assertEqual(mp.last_name_variants("Li Wu"), ["Wu", "wu", "WU"])  # too short for typo spellings
+
+    def test_spelling_tier_matches_typo_and_apostrophe(self):
+        hit = mp.best_contact_match({"customer": "Kevin Dzimian", "sale_date": "2026-08-11"},
+                                    [{"id": "c1", "customer": "Kevin Dzimiam", "sold_date": "2026-08-11"}])
+        self.assertEqual(hit, ("c1", "spelling", False))
+        # name_key drops the apostrophe, so O'Connor and Oconnor are the same last name.
+        hit = mp.best_contact_match({"customer": "Gannon O'Connor", "sale_date": "2026-08-11"},
+                                    [{"id": "c2", "customer": "Gannon Oconnor", "sold_date": "2026-08-14"}])
+        self.assertEqual(hit, ("c2", "exact", False))
+
+    def test_wrong_person_never_matches(self):
+        p = {"customer": "Kevin Dzimian", "sale_date": "2026-08-11"}
+        best = mp.best_contact_match
+        self.assertIsNone(best(p, [{"id": "x", "customer": "Karen Dzimiam", "sold_date": "2026-08-11"}]))
+        self.assertIsNone(best(p, [{"id": "x", "customer": "Kevin Dzimiam", "sold_date": "2026-09-10"}]))  # 30 days
+        self.assertIsNone(best(p, [{"id": "x", "customer": "Kevin Dzimiam", "sold_date": "2026-08-19"}]))  # 8 days
+        self.assertIsNone(best(p, [{"id": "x", "customer": "Kevin Zimmer", "sold_date": "2026-08-11"}]))
+        oc = {"customer": "Gannon O'Connor", "sale_date": "2026-08-11"}
+        self.assertIsNone(best(oc, [{"id": "x", "customer": "Gannon Connors", "sold_date": "2026-10-01"}]))
+        self.assertIsNone(best(oc, [{"id": "x", "customer": "Gina Oconnor", "sold_date": "2026-09-30"}]))
+
+    def test_name_only_needs_exact_last_name(self):
+        p = {"customer": "Kevin Dzimian", "sale_date": "2026-08-11"}
+        self.assertIsNone(mp.best_contact_match(p, [{"id": "x", "customer": "Kevin Dzimiam", "sold_date": None}]))
+        self.assertEqual(mp.best_contact_match(p, [{"id": "y", "customer": "Kevin Dzimian", "sold_date": None}]), ("y", "name_only", False))
+        oc = {"customer": "Gannon O'Connor", "sale_date": "2026-08-11"}
+        self.assertEqual(mp.best_contact_match(oc, [{"id": "z", "customer": "Gannon Oconnor", "sold_date": None}]), ("z", "name_only", False))
+
+    def test_retention_check_finds_contacts_with_ghl_spelling(self):
+        sold = lambda day: [{"id": "P9oBjgbZjJdeE0OkBj9T", "value": f"{day}T04:00:00.000Z"}]
+        db = FakeDb(rows={
+            "ghl_contacts_v2": [
+                {"id": "c-oc", "firstName": "Gannon", "lastName": "Oconnor", "customFields": sold("2026-08-20")},
+                {"id": "c-dz", "firstName": "Kevin", "lastName": "Dzimiam", "customFields": sold("2026-08-11")},
+                # Fetched by a typo spelling but a different person: must not link.
+                {"id": "c-wrong", "firstName": "Karen", "lastName": "Dzimiam", "customFields": sold("2026-08-11")},
+                # Fetched by a typo spelling, no Sold Date: name_only needs the exact last name.
+                {"id": "c-open", "firstName": "Kevin", "lastName": "Dzimain", "customFields": []},
+            ],
+            "ghl_opportunities_v2": [
+                {"id": "o-oc", "contactId": "c-oc", "pipelineId": "p1", "pipelineStageId": SOLD_BUFFALO, "status": "won"},
+                {"id": "o-dz", "contactId": "c-dz", "pipelineId": "p1", "pipelineStageId": "stage-demo", "status": "open"},
+                {"id": "o-w", "contactId": "c-wrong", "pipelineId": "p1", "pipelineStageId": CANCELLED_BUFFALO, "status": "lost"},
+                {"id": "o-op", "contactId": "c-open", "pipelineId": "p1", "pipelineStageId": CANCELLED_BUFFALO, "status": "lost"},
+            ],
+            "ghl_pipelines_v2": [
+                {"id": "p1", "stages": [{"id": "stage-demo", "name": "Demo-Negotiating"}, {"id": SOLD_BUFFALO, "name": "Sold"}]},
+            ],
+        })
+        ret = {"section": "Retention / Cancelled", "ops_step": "Retention"}
+        snap = {
+            "report_date": "2026-12-11",
+            "projects": [
+                {**ret, "project_number": "R-OC", "customer": "Gannon O'Connor", "sale_date": "2026-08-18"},
+                {**ret, "project_number": "R-DZ", "customer": "Kevin Dzimian", "sale_date": "2026-08-11"},
+            ],
+            "missing_sales": {"missing": [], "matched_rows": []},
+        }
+        out = ingest_mod.retention_check(db, snap, now=self.NOW)
+        rows = {r["project_number"]: r for r in out["rows"]}
+        self.assertEqual((rows["R-OC"]["contact_id"], rows["R-OC"]["ghl_stage"], rows["R-OC"]["flag"], rows["R-OC"]["match"]),
+                         ("c-oc", "Sold", True, "exact"))
+        self.assertEqual((rows["R-DZ"]["contact_id"], rows["R-DZ"]["ghl_stage"], rows["R-DZ"]["flag"], rows["R-DZ"]["match"]),
+                         ("c-dz", "Demo-Negotiating", True, "spelling"))
+        self.assertTrue(rows["R-DZ"]["uncertain"])
+        self.assertNotIn("not found", {r["ghl_stage"] for r in out["rows"]})
+        self.assertEqual((out["total"], out["flagged"]), (2, 2))
+        self.assertEqual((db.writes, db.reads), (0, 0))
+        # The fake only returns contacts whose lastName was in a query; both GHL spellings were asked for.
+        asked = {v for name, field, values in db.queries if name == "ghl_contacts_v2" for v in values}
+        self.assertTrue({"Oconnor", "Dzimiam"} <= asked)
 
 
 class NavTests(unittest.TestCase):

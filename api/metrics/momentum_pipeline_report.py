@@ -29,7 +29,7 @@ NS = {
 EXCEL_EPOCH = datetime(1899, 12, 30)
 FILENAME_RE = re.compile(r"Pipeline and Stips Report as of (\d{2})-(\d{2})-(\d{4})", re.I)
 MAX_XLSX_BYTES = 5_000_000
-JEFF_SA_BUSINESS_DAYS = 3
+JEFF_SA_BUSINESS_DAYS = 5  # Jeff 2026-12-14: was 3, now 5 full business days
 MISSING_SALE_BUSINESS_DAYS = 3
 MISSING_SALE_LOOKBACK_DAYS = 60
 SECTION_ORDER = (
@@ -40,6 +40,32 @@ SECTION_ORDER = (
     "System Energized",
 )
 INACTIVE_SECTIONS = frozenset({"Retention / Cancelled", "System Energized"})
+
+# "Sales missing from the report": rows hidden from that dashboard list only
+# (Jeff 2026-12-14). Keyed by GHL contact_id. Nothing in GHL, the Sales
+# metric, matched/waiting or the stored snapshot changes.
+MISSING_SALES_DASHBOARD_EXCLUSIONS: dict[str, str] = {
+    "nGkRrR7FeQGl1GBUOrPi": "Nick Latona: cancelled (GHL stage Sale Cancelled)",
+    "C999TfNfnC3WsbnmyZvo": "Jen Bentley: = Jennifer Lerch, TPP-CA-192702 on the report",
+    "ZdPEtc2fNR1ew8pReywM": "Temple Boggs: = Mary Mccullough-Boggs, TPP-CA-192776 on the report",
+    "PoarLnMtUe78JTxExQQy": "Tracy Koepp: = Tracy Dulniak, TPP-CA-193716 on the report",
+    "PGCOFDEvD2hsfFe0yxbZ": "Afton Brousse: not a sale; marked 12/4, later deleted from GHL",
+}
+
+# "Stips and blockers" aging colors (Jeff 2026-12-14). OPEN QUESTION: the
+# report has no stage named "Design Complete" ("Design Complete" is a date
+# column; the nearest stage is "Design Not Complete"). This literal match
+# colors nothing until Jeff/Charles confirm the intended stage. Do not switch
+# it to "Design Not Complete" without that confirmation.
+DESIGN_COMPLETE_AGING_STAGE = "Design Complete"
+# "Past 7 days" = more than 7 (>= 8) yellow; "past 21 days" = more than 21
+# (>= 22) red. Exactly 7 stays uncolored, exactly 21 stays yellow.
+DESIGN_AGING_YELLOW_AFTER_DAYS = 7
+DESIGN_AGING_RED_AFTER_DAYS = 21
+
+# Retention vs GHL "Sale Cancelled" check (read-only, computed at ingest).
+RETENTION_OPS_STEP = "Retention"
+RETENTION_UNCERTAIN_TIERS = frozenset({"household", "spelling", "name_only"})
 
 PROJECT_COLUMNS = {
     "Project Number": "project_number",
@@ -545,7 +571,7 @@ def last_milestone(p: dict[str, Any], report_date: str) -> str | None:
 # ---------------------------------------------------------------- the rules
 
 def sa_photo_overdue(projects: Iterable[dict[str, Any]], report_date: str, threshold: int = JEFF_SA_BUSINESS_DAYS) -> list[dict[str, Any]]:
-    """Jeff's rule: survey done, no assessment photos after 3+ business days.
+    """Jeff's rule: survey done, no assessment photos after 5+ business days.
 
     Survey done = Site Assessment Date on or before the report date.
     No photos = Site Assessment Upload Date blank. Retention / Cancelled and
@@ -744,7 +770,241 @@ def match_sales_to_report(
     }
 
 
+# --------------------------------------------- retention vs GHL (pure part)
+# The reads live in momentum_pipeline_ingest.retention_check; everything here
+# works on plain dicts so it can be tested without Firestore.
+
+def is_retention(p: dict[str, Any]) -> bool:
+    return _text(p.get("ops_step")).lower() == RETENTION_OPS_STEP.lower()
+
+
+# One-letter typo candidates for the lastName query. Substitutions only
+# between letters that are easy to confuse (n/m look alike; the vowel pairs are
+# common misspellings). Fetching a candidate never makes it a match: it still
+# has to pass match_tier (compatible first name, last name 75%+ alike, sale
+# dates within 7 days). name_only needs the exact last name.
+_CONFUSABLE = {
+    "n": "m", "m": "n",
+    "i": "ey", "e": "ia", "a": "eo", "o": "au", "u": "o", "y": "i",
+}
+TYPO_MIN_LEN = 4
+TYPO_MAX_VARIANTS = 30  # Title-case typo spellings per name, on top of the exact spellings
+
+
+def _typo_candidates(base: str) -> list[str]:
+    """Lowercase one-edit spellings of base (letters only): confusable-letter
+    substitutions, adjacent transpositions, single-letter deletions. Capped."""
+    if len(base) < TYPO_MIN_LEN or not base.isalpha():
+        return []
+    out: list[str] = []
+    for i, ch in enumerate(base):
+        for sub in _CONFUSABLE.get(ch, ""):
+            out.append(base[:i] + sub + base[i + 1 :])
+    for i in range(len(base) - 1):
+        if base[i] != base[i + 1]:
+            out.append(base[:i] + base[i + 1] + base[i] + base[i + 2 :])
+    for i in range(len(base)):
+        out.append(base[:i] + base[i + 1 :])
+    seen: list[str] = []
+    for v in out:
+        if v != base and v not in seen:
+            seen.append(v)
+    return seen[:TYPO_MAX_VARIANTS]
+
+
+def last_name_variants(customer: Any) -> list[str]:
+    """Spellings of the report's last name to query ghl_contacts_v2.lastName.
+
+    Firestore 'in' is exact and case-sensitive, so this lists: case variants of
+    the report spelling, of its hyphen parts and of the apostrophe-free form
+    (O'Connor -> Oconnor / OConnor), plus up to TYPO_MAX_VARIANTS Title-case
+    one-letter typo spellings of the apostrophe-free name (Dzimian -> Dzimiam).
+    At most ~5 per exact spelling + 30, so a project adds well under 50 values.
+    """
+    text = _text(customer, 200)
+    if "," in text:
+        toks = text.partition(",")[0].split()
+        raw = toks[-1] if toks else ""
+    else:
+        toks = [t for t in text.split() if t.lower().strip(".") not in _SUFFIX]
+        raw = toks[-1] if len(toks) >= 2 else ""
+    if not raw:
+        return []
+    bare = re.sub(r"['’`]", "", raw)
+    parts = [raw] + ([bare] if bare != raw else []) + ([x for x in bare.split("-") if x] if "-" in bare else [])
+    out: list[str] = []
+    for part in parts:
+        for v in (part, part.title(), part.lower(), part.upper(), part[:1].upper() + part[1:].lower()):
+            if v and v not in out:
+                out.append(v)
+    for typo in _typo_candidates(bare.lower()):
+        v = typo[:1].upper() + typo[1:]
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def best_contact_match(project: dict[str, Any], contacts: Iterable[dict[str, Any]]) -> tuple[str, str, bool] | None:
+    """(contact_id, tier, ambiguous) for a report row, or None.
+
+    contacts: {"id", "customer", "sold_date"}. Uses match_tier (name + sale
+    date). A contact with no Sold Date (never sold, e.g. still open) can match
+    on a compatible first name + same last name as tier "name_only".
+    ambiguous = more than one contact ties at the best tier.
+    """
+    pf, pl = name_key(project.get("customer"))
+    scored = []
+    for c in contacts:
+        cid = c.get("id")
+        if not cid:
+            continue
+        tier = match_tier({"customer": c.get("customer"), "sold_date": c.get("sold_date")}, project)
+        if not tier and not c.get("sold_date"):
+            cf, cl = name_key(c.get("customer"))
+            if cl and cl == pl and first_names_compatible(cf, pf):
+                tier = "name_only"
+        if tier:
+            scored.append((_TIER_RANK.get(tier, 9), str(cid), tier))
+    if not scored:
+        return None
+    scored.sort()
+    best = scored[0]
+    ties = {cid for rank, cid, _t in scored if rank == best[0]}
+    return best[1], best[2], len(ties) > 1
+
+
+def _opp_deleted(opp: dict[str, Any]) -> bool:
+    return bool(opp.get("deleted")) or _text(opp.get("status")).lower() == "deleted"
+
+
+def classify_retention_stage(
+    opps: Iterable[dict[str, Any]],
+    stage_names: dict[str, str],
+    sold_ids: Iterable[str],
+    cancelled_ids: Iterable[str],
+) -> tuple[str, list[str], bool]:
+    """(ghl_stage label, all live stage labels, flag) for one contact's opps.
+
+    flag is False only when the contact has a Sale Cancelled opportunity and
+    no Sold one. Deleted opportunities are ignored.
+    """
+    sold, cancelled = set(sold_ids), set(cancelled_ids)
+    labels: list[str] = []
+    for o in opps:
+        if _opp_deleted(o):
+            continue
+        sid = _text(o.get("pipelineStageId"), 80)
+        if sid in cancelled:
+            label = "Sale Cancelled"
+        elif sid in sold:
+            label = "Sold"
+        else:
+            label = stage_names.get(sid) or _text(o.get("stageName"), 80) or sid or "unknown stage"
+        if label not in labels:
+            labels.append(label)
+    if not labels:
+        return "no opportunity", [], True
+    if "Sold" in labels:
+        primary = "Sold"
+    elif "Sale Cancelled" in labels:
+        primary = "Sale Cancelled"
+    else:
+        primary = " + ".join(labels)
+    return primary, labels, primary != "Sale Cancelled"
+
+
+def build_retention_check(
+    projects: Iterable[dict[str, Any]],
+    links: dict[str, dict[str, Any]],
+    opps_by_contact: dict[str, list[dict[str, Any]]],
+    stage_names: dict[str, str],
+    sold_ids: Iterable[str],
+    cancelled_ids: Iterable[str],
+    *,
+    checked_at: str = "",
+) -> dict[str, Any]:
+    """One row per Retention project. No phone, email or address."""
+    rows = []
+    seen: set[str] = set()
+    for p in projects:
+        number = p.get("project_number", "")
+        if not is_retention(p) or number in seen:
+            continue
+        seen.add(number)
+        link = links.get(number) or {}
+        cid = link.get("contact_id") or None
+        if cid:
+            stage, stages, flag = classify_retention_stage(opps_by_contact.get(cid) or [], stage_names, sold_ids, cancelled_ids)
+        else:
+            stage, stages, flag = "not found", [], True
+        rows.append({
+            "project_number": number,
+            "customer": p.get("customer", ""),
+            "sale_date": p.get("sale_date"),
+            "contact_id": cid,
+            "match": link.get("match") or None,
+            "uncertain": bool(link.get("uncertain")),
+            "ghl_stage": stage,
+            "ghl_stages": stages,
+            "flag": flag,
+        })
+    rows.sort(key=lambda r: (not r["flag"], r["project_number"]))
+    return {
+        "checked_at": checked_at,
+        "total": len(rows),
+        "flagged": sum(1 for r in rows if r["flag"]),
+        "rows": rows,
+    }
+
+
 # ------------------------------------------------------------- the view
+
+def design_complete_aging(stage: Any, days_in_stage: int | None) -> str:
+    """"yellow" / "red" / "" for a stip row. Literal stage match, see
+    DESIGN_COMPLETE_AGING_STAGE."""
+    if _text(stage).lower() != DESIGN_COMPLETE_AGING_STAGE.strip().lower():
+        return ""
+    if days_in_stage is None:
+        return ""
+    if days_in_stage > DESIGN_AGING_RED_AFTER_DAYS:
+        return "red"
+    if days_in_stage > DESIGN_AGING_YELLOW_AFTER_DAYS:
+        return "yellow"
+    return ""
+
+
+def filter_missing_sales(stored: dict[str, Any]) -> dict[str, Any]:
+    """The stored missing_sales block minus MISSING_SALES_DASHBOARD_EXCLUSIONS.
+
+    Returns a new dict; the stored snapshot is not changed or rewritten.
+    """
+    out = {k: v for k, v in stored.items() if k != "matched_rows"}
+    rows = stored.get("missing") or []
+    kept = [m for m in rows if m.get("contact_id") not in MISSING_SALES_DASHBOARD_EXCLUSIONS]
+    out["missing"] = kept
+    if "missing_with_possible_row" in stored:
+        out["missing_with_possible_row"] = sum(1 for m in kept if m.get("possible_project"))
+    out["excluded"] = len(rows) - len(kept)
+    return out
+
+
+def retention_view(block: Any) -> dict[str, Any]:
+    """Snapshots from before the check have no block: say "not available"."""
+    if not isinstance(block, dict) or not isinstance(block.get("rows"), list):
+        out: dict[str, Any] = {"available": False}
+        if isinstance(block, dict) and block.get("error"):
+            out["error"] = _text(block["error"], 120)
+        return out
+    rows = block["rows"]
+    return {
+        "available": True,
+        "checked_at": block.get("checked_at", ""),
+        "total": len(rows),
+        "flagged": sum(1 for r in rows if r.get("flag")),
+        "uncertain": sum(1 for r in rows if r.get("uncertain")),
+        "rows": rows,
+    }
+
 
 def _median(values: list[int]) -> float | None:
     vals = sorted(v for v in values if v is not None)
@@ -780,16 +1040,28 @@ def build_view(snapshot: dict[str, Any]) -> dict[str, Any]:
             "median_days_since_milestone": _median(row["_idle"]),
         })
     active = [p for p in projects if p.get("section") not in INACTIVE_SECTIONS]
-    stips = [
-        {**s, "days_open": _days(s.get("reported_at"), report_date)}
-        for s in snapshot.get("stips") or []
-    ]
+    by_number = {p.get("project_number"): p for p in projects}
+    stips = []
+    for s in snapshot.get("stips") or []:
+        proj = by_number.get(s.get("project_number")) or {}
+        in_stage = _days(proj.get("stage_since"), report_date)
+        stips.append({
+            **s,
+            "sale_date": s.get("sale_date") or proj.get("sale_date"),
+            "days_open": _days(s.get("reported_at"), report_date),
+            "stage_since": proj.get("stage_since"),
+            "stage_since_basis": proj.get("stage_since_basis", ""),
+            "days_in_stage": in_stage,
+            "aging": design_complete_aging(s.get("ops_step") or proj.get("ops_step"), in_stage),
+        })
     overdue = sa_photo_overdue(projects, report_date)
     stip_types: dict[str, int] = {}
     for s in stips:
         for t in s.get("active_stips") or []:
             stip_types[t] = stip_types.get(t, 0) + 1
-    missing = (snapshot.get("missing_sales") or {}).get("missing") or []
+    missing_view = filter_missing_sales(snapshot.get("missing_sales") or {})
+    missing = missing_view.get("missing") or []
+    retention = retention_view(snapshot.get("retention_check"))
     list_rows = []
     for p in sorted(projects, key=lambda p: (order.get(p.get("section", ""), 99), p.get("sale_date") or "")):
         list_rows.append({
@@ -814,6 +1086,7 @@ def build_view(snapshot: dict[str, Any]) -> dict[str, Any]:
             "ops_stop_stips": sum(1 for s in stips if s.get("ops_stop")),
             "sa_photos_overdue": len(overdue),
             "missing_sales": len(missing),
+            "retention_flagged": retention.get("flagged"),
             "retention": sum(1 for p in projects if p.get("section") == "Retention / Cancelled"),
             "energized": sum(1 for p in projects if p.get("section") == "System Energized"),
         },
@@ -821,7 +1094,8 @@ def build_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         "stips": stips,
         "stip_types": sorted(({"type": k, "count": v} for k, v in stip_types.items()), key=lambda r: (-r["count"], r["type"])),
         "sa_photo_overdue": overdue,
-        "missing_sales": {k: v for k, v in (snapshot.get("missing_sales") or {}).items() if k != "matched_rows"},
+        "missing_sales": missing_view,
+        "retention_check": retention,
         "milestones": snapshot.get("milestones") or [],
         "report_week": snapshot.get("report_week", ""),
         "cycle_times": snapshot.get("cycle_times") or {},

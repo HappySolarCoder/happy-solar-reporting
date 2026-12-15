@@ -23,6 +23,13 @@ Missing sales runs the locked Sales contract once per ingest
 (metrics/sales.py compute_sales, unchanged) and keeps only Momentum installer
 rows: contactId, customer name, sold date, salesperson. No phone, email or
 address is stored.
+
+Retention check (retention_check): each ops_step == "Retention" project is
+linked to a GHL contact and its stage is read from the warehouse mirror
+(ghl_contacts_v2 by lastName, ghl_opportunities_v2 by contactId, in chunks of
+30; ghl_pipelines_v2 for stage names). Read-only: no GHL API call and no
+write besides the two snapshot docs above. A failure stores
+{"error": "retention_unavailable"} and the report is still saved.
 """
 
 from __future__ import annotations
@@ -44,7 +51,12 @@ if str(API_DIR) not in sys.path:
 from metrics.momentum_pipeline_report import (
     MAX_XLSX_BYTES,
     MISSING_SALE_LOOKBACK_DAYS,
+    RETENTION_UNCERTAIN_TIERS,
+    best_contact_match,
+    build_retention_check,
     carry_stage_since,
+    is_retention,
+    last_name_variants,
     match_sales_to_report,
     parse_report,
 )
@@ -54,6 +66,17 @@ LATEST_COLLECTION = "momentum_pipeline_v1"
 LATEST_DOC_ID = "latest"
 SECRET_ENV = "MOMENTUM_INGEST_SECRET"
 SalesLoader = Callable[[Any, str, str], list[dict[str, Any]]]
+RetentionLoader = Callable[[Any, dict[str, Any]], dict[str, Any]]
+
+# Retention check: warehouse mirror reads only (no GHL API, no writes).
+CONTACT_COLLECTION = "ghl_contacts_v2"
+OPP_COLLECTION = "ghl_opportunities_v2"
+PIPELINE_COLLECTION = "ghl_pipelines_v2"
+FIRESTORE_IN_LIMIT = 30
+SOLD_DATE_FIELD_ID = "P9oBjgbZjJdeE0OkBj9T"
+# Name fields only: phone, email and address are never selected.
+RETENTION_CONTACT_FIELDS = ("id", "firstName", "lastName", "contactName", "customFields")
+RETENTION_OPP_FIELDS = ("id", "contactId", "pipelineId", "pipelineStageId", "status", "deleted")
 
 
 def _header(headers, name: str) -> str:
@@ -137,6 +160,121 @@ def _slim_missing(result: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _stream_in(db, collection: str, field: str, values, fields) -> list[Any]:
+    """where(field in chunk) for chunks of <= 30 values. Read-only."""
+    clean = list(dict.fromkeys(str(v) for v in values if v))
+    snaps: list[Any] = []
+    for i in range(0, len(clean), FIRESTORE_IN_LIMIT):
+        query = db.collection(collection).where(field, "in", clean[i : i + FIRESTORE_IN_LIMIT])
+        select = getattr(query, "select", None)
+        if select is not None:
+            query = select(list(fields))
+        snaps.extend(query.stream())
+    return snaps
+
+
+def _sold_day(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        ms = float(value)
+        if ms > 1e11:
+            return datetime.fromtimestamp(ms / 1000, timezone.utc).date().isoformat()
+        return None
+    text = str(value).strip()
+    if text.isdigit() and len(text) >= 12:
+        return _sold_day(int(text))
+    return text[:10] if len(text) >= 10 and text[4] == "-" and text[7] == "-" else None
+
+
+def _contact_name(d: dict[str, Any]) -> str:
+    first = " ".join(str(d.get("firstName") or "").split())
+    last = " ".join(str(d.get("lastName") or "").split())
+    if first or last:
+        return f"{first} {last}".strip()
+    return " ".join(str(d.get("contactName") or "").split())
+
+
+def _stage_id_sets() -> tuple[frozenset[str], frozenset[str]]:
+    from metrics.sales_cancellations import MetricContract
+
+    contract = MetricContract()
+    return frozenset(contract.sold_stage_ids), frozenset(contract.cancelled_stage_ids)
+
+
+def retention_check(db, snap: dict[str, Any], *, stage_ids: tuple[Any, Any] | None = None, now: datetime | None = None) -> dict[str, Any]:
+    """Retention projects vs the GHL stage in the warehouse mirror. Read-only.
+
+    Links each ops_step == "Retention" project to a contact: matched_rows from
+    the missing-sales check first, then match_tier (name + sale date) against
+    ghl_contacts_v2 by lastName. The stage comes from all of that contact's
+    ghl_opportunities_v2 rows (contactId in chunks of 30), so a project that
+    sits in another stage is still seen. Bounded: about one query per 30
+    values per collection, plus the pipeline docs for stage names.
+    """
+    sold_ids, cancelled_ids = stage_ids or _stage_id_sets()
+    projects = [p for p in snap.get("projects") or [] if is_retention(p)]
+    matched = {
+        r.get("project_number"): r
+        for r in (snap.get("missing_sales") or {}).get("matched_rows") or []
+        if r.get("project_number") and r.get("contact_id")
+    }
+    links: dict[str, dict[str, Any]] = {}
+    for p in projects:
+        m = matched.get(p.get("project_number"))
+        if m:
+            links[p["project_number"]] = {
+                "contact_id": m["contact_id"],
+                "match": "sale:" + str(m.get("match") or ""),
+                "uncertain": m.get("match") in RETENTION_UNCERTAIN_TIERS,
+            }
+    rest = [p for p in projects if p.get("project_number") not in links]
+    if rest:
+        lasts = [v for p in rest for v in last_name_variants(p.get("customer"))]
+        contacts: dict[str, dict[str, Any]] = {}
+        for s in _stream_in(db, CONTACT_COLLECTION, "lastName", lasts, RETENTION_CONTACT_FIELDS):
+            d = s.to_dict() or {}
+            cid = str(d.get("id") or getattr(s, "id", "") or "")
+            if not cid:
+                continue
+            raw = None
+            for cf in d.get("customFields") or []:
+                if isinstance(cf, dict) and str(cf.get("id") or "") == SOLD_DATE_FIELD_ID:
+                    raw = cf.get("value") if cf.get("value") not in (None, "") else cf.get("fieldValueString")
+            contacts[cid] = {"id": cid, "customer": _contact_name(d), "sold_date": _sold_day(raw)}
+        for p in rest:
+            hit = best_contact_match(p, contacts.values())
+            if hit:
+                cid, tier, ambiguous = hit
+                links[p["project_number"]] = {
+                    "contact_id": cid,
+                    "match": tier + (" (ambiguous)" if ambiguous else ""),
+                    "uncertain": ambiguous or tier in RETENTION_UNCERTAIN_TIERS,
+                }
+    opps_by_contact: dict[str, list[dict[str, Any]]] = {}
+    pipeline_ids: list[str] = []
+    contact_ids = sorted({link["contact_id"] for link in links.values()})
+    for s in _stream_in(db, OPP_COLLECTION, "contactId", contact_ids, RETENTION_OPP_FIELDS):
+        d = s.to_dict() or {}
+        opps_by_contact.setdefault(str(d.get("contactId") or ""), []).append(d)
+        if d.get("pipelineId"):
+            pipeline_ids.append(str(d["pipelineId"]))
+    stage_names: dict[str, str] = {}
+    for s in _stream_in(db, PIPELINE_COLLECTION, "id", pipeline_ids, ("id", "stages")):
+        for stage in (s.to_dict() or {}).get("stages") or []:
+            if isinstance(stage, dict) and stage.get("id") and stage.get("name"):
+                stage_names.setdefault(str(stage["id"]), " ".join(str(stage["name"]).split()))
+    return build_retention_check(
+        projects,
+        links,
+        opps_by_contact,
+        stage_names,
+        sold_ids,
+        cancelled_ids,
+        checked_at=(now or datetime.now(timezone.utc)).isoformat(),
+    )
+
+
 def build_snapshot(
     data: bytes,
     filename: str,
@@ -165,6 +303,7 @@ def ingest(
     source: dict[str, Any],
     *,
     sales_loader: SalesLoader | None = None,
+    retention_loader: RetentionLoader | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -180,6 +319,11 @@ def ingest(
         print(f"momentum_pipeline_ingest sales_unavailable {type(exc).__name__}", file=sys.stderr)
         sales = None
     snap = build_snapshot(data, filename, previous=previous, sales=sales, source=source, now=now)
+    try:
+        snap["retention_check"] = (retention_loader or retention_check)(db, snap)
+    except Exception as exc:
+        print(f"momentum_pipeline_ingest retention_unavailable {type(exc).__name__}", file=sys.stderr)
+        snap["retention_check"] = {"error": "retention_unavailable"}
     is_latest = not previous or str(previous.get("report_date") or "") <= snap["report_date"]
     result = {
         "ok": True,
@@ -187,6 +331,7 @@ def ingest(
         "projects": len(snap["projects"]),
         "stips": len(snap["stips"]),
         "missing_sales": len((snap.get("missing_sales") or {}).get("missing") or []),
+        "retention_flagged": (snap.get("retention_check") or {}).get("flagged"),
         "latest": is_latest,
         "dry_run": bool(dry_run),
         "writes": 0,
@@ -201,7 +346,14 @@ def ingest(
     return result
 
 
-def poll_gmail(db, *, fetch=None, sales_loader: SalesLoader | None = None, dry_run: bool = False) -> dict[str, Any]:
+def poll_gmail(
+    db,
+    *,
+    fetch=None,
+    sales_loader: SalesLoader | None = None,
+    retention_loader: RetentionLoader | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
     import momentum_gmail
 
     missing = momentum_gmail.missing_env()
@@ -219,6 +371,7 @@ def poll_gmail(db, *, fetch=None, sales_loader: SalesLoader | None = None, dry_r
         found["filename"],
         {"kind": "gmail", "message_id": found["message_id"], "filename": found["filename"], "received_ms": found.get("received_ms")},
         sales_loader=sales_loader,
+        retention_loader=retention_loader,
         dry_run=dry_run,
     )
 

@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, quote_plus, urlparse
 from zoneinfo import ZoneInfo
 
@@ -568,6 +568,17 @@ def build_owner_directory(
     return dict(sorted(owners.items(), key=lambda item: (item[1]["label"].lower(), item[0])))
 
 
+def build_owner_options(db: firestore.Client) -> list[dict[str, str]]:
+    """Owner dropdown options only (roster + owner directory).
+
+    The HTML shell needs nothing else; the heavy build_payload runs once, in the
+    browser's ?format=json fetch.
+    """
+    user_names = user_name_lookup(db)
+    rep_roster = load_rep_roster(db, user_names)
+    return list(build_owner_directory(db, rep_roster, user_names).values())
+
+
 def resolve_owner_name(opp: dict[str, Any], owner_id: str, user_names: dict[str, str]) -> str:
     if not owner_id:
         return "unassigned"
@@ -708,6 +719,89 @@ def sold_date_sales_by_owner(
     return credited
 
 
+def _new_touch_row(opp: dict[str, Any], owner: str, owner_directory: dict[str, dict[str, str]], user_names: dict[str, str]) -> dict[str, Any]:
+    return {
+        "owner_id": owner,
+        "owner": resolve_owner_name(opp, owner, user_names),
+        "team": owner_directory.get(owner, {}).get("team", ""),
+        "two_touch_closes": 0,
+        "sales_total": 0,
+        "open_touch_opps": 0,
+        "stale_touch_opps": 0,
+        "oldest_touch_days": 0,
+    }
+
+
+def _tally_touch_sale(
+    doc: Any,
+    opp: dict[str, Any],
+    owner: str,
+    contact: dict[str, Any] | None,
+    *,
+    touch_rows: dict[str, dict[str, Any]],
+    touch_start_local: datetime,
+    touch_end_local: datetime,
+    get_stage_history: Callable[[], dict[str, list[dict[str, Any]]]],
+    stage_names: dict[str, str],
+    owner_directory: dict[str, dict[str, str]],
+    user_names: dict[str, str],
+) -> None:
+    """Two-Touch sold tally for one opp already in a sale stage (Sold Date window)."""
+    if not sold_date_in_window(contact, touch_start_local, touch_end_local):
+        return
+
+    if owner not in touch_rows:
+        touch_rows[owner] = _new_touch_row(opp, owner, owner_directory, user_names)
+
+    opp_id = compact_str(opp.get("id") or doc.id)
+    history_rows = get_stage_history().get(opp_id, [])
+    touched_pipeline = qualifies_two_touch_close(opp, contact, stage_names, history_rows)
+    touch_rows[owner]["sales_total"] += 1
+    if touched_pipeline:
+        touch_rows[owner]["two_touch_closes"] += 1
+
+
+def _tally_open_touch(
+    opp: dict[str, Any],
+    owner: str,
+    *,
+    touch_rows: dict[str, dict[str, Any]],
+    stage_names: dict[str, str],
+    pipeline_names: dict[str, str],
+    owner_directory: dict[str, dict[str, str]],
+    user_names: dict[str, str],
+    now_utc: datetime,
+) -> None:
+    """Open/stale touch-stage queue tally for one opp (not date filtered)."""
+    pid = compact_str(opp.get("pipelineId"))
+    pname = compact_str(pipeline_names.get(pid, pid))
+    if pname.lower() == "inbound/lead locker":
+        return
+
+    stage_id = compact_str(opp.get("pipelineStageId") or opp.get("pipelineStageUId"))
+    stage_name = (
+        compact_str(stage_names.get(stage_id))
+        or compact_str(opp.get("pipelineStageName"))
+        or compact_str(opp.get("stageName"))
+        or stage_id
+    )
+    if not is_touch_close_stage(stage_name):
+        return
+    if stage_id in SALE_STAGE_IDS:
+        return
+
+    if owner not in touch_rows:
+        touch_rows[owner] = _new_touch_row(opp, owner, owner_directory, user_names)
+
+    touch_rows[owner]["open_touch_opps"] += 1
+    stage_changed_at = as_dt(opp.get("lastStageChangeAt")) or as_dt(opp.get("updatedAt"))
+    if stage_changed_at:
+        age_days = max(0, int((now_utc - stage_changed_at.astimezone(timezone.utc)).total_seconds() // 86400))
+        touch_rows[owner]["oldest_touch_days"] = max(touch_rows[owner]["oldest_touch_days"], age_days)
+        if age_days >= TOUCH_PIPELINE_STALE_DAYS:
+            touch_rows[owner]["stale_touch_opps"] += 1
+
+
 def build_payload(
     db: firestore.Client,
     *,
@@ -740,7 +834,6 @@ def build_payload(
     user_names = user_name_lookup(db)
     stage_names, pipeline_names = stage_name_lookup(db)
     contacts = load_contacts(db)
-    stage_history_by_opp = load_stage_history_by_opportunity(db)
     rep_roster = load_rep_roster(db, user_names)
     owner_directory = build_owner_directory(db, rep_roster, user_names)
 
@@ -895,92 +988,51 @@ def build_payload(
             }
         owner_rows[owner]["sales"] = int(count)
 
+    # Stage history (a full collection scan) is only needed for sold opps in the
+    # touch window, so load it lazily on the first one.
+    stage_history_cache: dict[str, dict[str, list[dict[str, Any]]]] = {}
+
+    def stage_history_by_opp() -> dict[str, list[dict[str, Any]]]:
+        if "rows" not in stage_history_cache:
+            stage_history_cache["rows"] = load_stage_history_by_opportunity(db)
+        return stage_history_cache["rows"]
+
+    # One full ghl_opportunities_v2 pass feeds both Two-Touch tallies (sold in
+    # the touch window, and the open touch-stage queue). They used to be two
+    # separate full scans; the per-opp logic is unchanged.
     for doc in db.collection("ghl_opportunities_v2").stream():
         opp = doc.to_dict() or {}
         if is_non_funnel_pipeline(opp.get("pipelineId")):
             continue
         owner = compact_str(opp.get("assignedTo"))
         if owner not in allowed_owner_ids:
-            continue
-
-        stage_id = compact_str(opp.get("pipelineStageId"))
-        if stage_id not in SALE_STAGE_IDS:
             continue
 
         contact_id = compact_str(opp.get("contactId"))
         contact = contacts.get(contact_id)
         if not passes_lead_source_filter(selected_lead_source, contact, opp):
             continue
-        if not sold_date_in_window(contact, touch_start_local, touch_end_local):
-            continue
 
-        if owner not in touch_rows:
-            touch_rows[owner] = {
-                "owner_id": owner,
-                "owner": resolve_owner_name(opp, owner, user_names),
-                "team": owner_directory.get(owner, {}).get("team", ""),
-                "two_touch_closes": 0,
-                "sales_total": 0,
-                "open_touch_opps": 0,
-                "stale_touch_opps": 0,
-                "oldest_touch_days": 0,
-            }
-
-        opp_id = compact_str(opp.get("id") or doc.id)
-        history_rows = stage_history_by_opp.get(opp_id, [])
-        touched_pipeline = qualifies_two_touch_close(opp, contact, stage_names, history_rows)
-        touch_rows[owner]["sales_total"] += 1
-        if touched_pipeline:
-            touch_rows[owner]["two_touch_closes"] += 1
-
-    for doc in db.collection("ghl_opportunities_v2").stream():
-        opp = doc.to_dict() or {}
-        if is_non_funnel_pipeline(opp.get("pipelineId")):
-            continue
-        owner = compact_str(opp.get("assignedTo"))
-        if owner not in allowed_owner_ids:
-            continue
-
-        contact = contacts.get(compact_str(opp.get("contactId")))
-        if not passes_lead_source_filter(selected_lead_source, contact, opp):
-            continue
-
-        pid = compact_str(opp.get("pipelineId"))
-        pname = compact_str(pipeline_names.get(pid, pid))
-        if pname.lower() == "inbound/lead locker":
-            continue
-
-        stage_id = compact_str(opp.get("pipelineStageId") or opp.get("pipelineStageUId"))
-        stage_name = (
-            compact_str(stage_names.get(stage_id))
-            or compact_str(opp.get("pipelineStageName"))
-            or compact_str(opp.get("stageName"))
-            or stage_id
+        if compact_str(opp.get("pipelineStageId")) in SALE_STAGE_IDS:
+            _tally_touch_sale(
+                doc, opp, owner, contact,
+                touch_rows=touch_rows,
+                touch_start_local=touch_start_local,
+                touch_end_local=touch_end_local,
+                get_stage_history=stage_history_by_opp,
+                stage_names=stage_names,
+                owner_directory=owner_directory,
+                user_names=user_names,
+            )
+        _tally_open_touch(
+            opp, owner,
+            touch_rows=touch_rows,
+            stage_names=stage_names,
+            pipeline_names=pipeline_names,
+            owner_directory=owner_directory,
+            user_names=user_names,
+            now_utc=now_utc,
         )
-        if not is_touch_close_stage(stage_name):
-            continue
-        if stage_id in SALE_STAGE_IDS:
-            continue
-
-        if owner not in touch_rows:
-            touch_rows[owner] = {
-                "owner_id": owner,
-                "owner": resolve_owner_name(opp, owner, user_names),
-                "team": owner_directory.get(owner, {}).get("team", ""),
-                "two_touch_closes": 0,
-                "sales_total": 0,
-                "open_touch_opps": 0,
-                "stale_touch_opps": 0,
-                "oldest_touch_days": 0,
-            }
-
-        touch_rows[owner]["open_touch_opps"] += 1
-        stage_changed_at = as_dt(opp.get("lastStageChangeAt")) or as_dt(opp.get("updatedAt"))
-        if stage_changed_at:
-            age_days = max(0, int((now_utc - stage_changed_at.astimezone(timezone.utc)).total_seconds() // 86400))
-            touch_rows[owner]["oldest_touch_days"] = max(touch_rows[owner]["oldest_touch_days"], age_days)
-            if age_days >= TOUCH_PIPELINE_STALE_DAYS:
-                touch_rows[owner]["stale_touch_opps"] += 1
 
     rows = []
     for row in owner_rows.values():
@@ -1926,15 +1978,79 @@ def render_html(
       }});
     }}
 
+    const SC_LOAD_TIMEOUT_MS = 100000;
+    const KPI_IDS = ['kpiRan', 'kpiDemos', 'kpiSales', 'kpiClose', 'kpiTouchCloses', 'kpiTouchRate', 'kpiTouchOpen', 'kpiTouchStale'];
+
+    function hideDashboardLoader() {{
+      if (window.HSDashboardLoader) window.HSDashboardLoader.hide();
+    }}
+
+    function showLoadingState() {{
+      if (window.HSDashboardLoader) window.HSDashboardLoader.show();
+      KPI_IDS.forEach((id) => {{
+        const el = document.getElementById(id);
+        if (el) el.textContent = '…';
+      }});
+      document.getElementById('pieTotal').textContent = '…';
+      document.getElementById('legend').innerHTML = '<div class="empty">Loading…</div>';
+      document.getElementById('ownerRows').innerHTML = '<tr><td colspan="7" class="empty">Loading…</td></tr>';
+      document.getElementById('touchRows').innerHTML = '<tr><td colspan="8" class="empty">Loading…</td></tr>';
+      document.getElementById('windowMeta').textContent = 'Loading SC Overview…';
+    }}
+
+    function showLoadError(message) {{
+      const safe = escapeHtml(message);
+      KPI_IDS.forEach((id) => {{
+        const el = document.getElementById(id);
+        if (el) el.textContent = '—';
+      }});
+      document.getElementById('pieTotal').textContent = '—';
+      document.getElementById('legend').innerHTML = `<div class="empty">${{safe}}</div>`;
+      document.getElementById('ownerRows').innerHTML = `<tr><td colspan="7" class="empty">${{safe}}</td></tr>`;
+      document.getElementById('touchRows').innerHTML = `<tr><td colspan="8" class="empty">${{safe}}</td></tr>`;
+      document.getElementById('windowMeta').textContent = message;
+      document.getElementById('touchWindowMeta').textContent = '';
+      hideDashboardLoader();
+    }}
+
     async function load() {{
       const url = new URL(window.location.href);
       url.searchParams.set('format', 'json');
-      const res = await fetch(url.toString(), {{ headers: {{ Accept: 'application/json' }} }});
-      if (!res.ok) {{
-        document.getElementById('ownerRows').innerHTML = `<tr><td colspan="7" class="empty">Error loading SC Overview (${{res.status}}).</td></tr>`;
+      const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      const timer = controller ? window.setTimeout(() => controller.abort(), SC_LOAD_TIMEOUT_MS) : null;
+      let data;
+      try {{
+        const res = await fetch(url.toString(), {{
+          headers: {{ Accept: 'application/json' }},
+          signal: controller ? controller.signal : undefined,
+        }});
+        const text = await res.text();
+        if (!res.ok) {{
+          const timedOut = res.status === 504;
+          showLoadError(timedOut
+            ? `Error loading SC Overview: the server timed out (${{res.status}}). Try a shorter date range.`
+            : `Error loading SC Overview (${{res.status}}). Please try again.`);
+          return;
+        }}
+        try {{
+          data = JSON.parse(text);
+        }} catch (_parseErr) {{
+          showLoadError('Error loading SC Overview: the server returned an invalid response. Please try again.');
+          return;
+        }}
+      }} catch (err) {{
+        const aborted = err && err.name === 'AbortError';
+        showLoadError(aborted
+          ? 'Error loading SC Overview: the request timed out. Try a shorter date range.'
+          : 'Error loading SC Overview: network error. Please try again.');
+        return;
+      }} finally {{
+        if (timer) window.clearTimeout(timer);
+      }}
+      if (!data || typeof data !== 'object') {{
+        showLoadError('Error loading SC Overview: empty response. Please try again.');
         return;
       }}
-      const data = await res.json();
       const totals = data.totals || {{}};
       const touchTotals = data.touch_totals || {{}};
       const touchFilters = data.touch_filters || {{}};
@@ -1958,7 +2074,10 @@ def render_html(
     updateOwnerOptions();
     bindModal();
     bindPieClicks();
-    load();
+    document.querySelectorAll('form[action="/api/sc_overview"]').forEach((form) => {{
+      form.addEventListener('submit', showLoadingState);
+    }});
+    load().catch(() => showLoadError('Error loading SC Overview. Please try again.'));
   </script>
 </body>
 </html>"""
@@ -2006,26 +2125,16 @@ class handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
 
-            payload = build_payload(
-                db,
-                year=year,
-                month=month,
-                start=start or None,
-                end=end or None,
-                touch_year=touch_year,
-                touch_month=touch_month,
-                touch_start=touch_start or None,
-                touch_end=touch_end or None,
-                owner_id=owner_id,
-                team=team,
-                lead_source=lead_source,
-            )
+            # HTML shell only needs the owner dropdown. The heavy build_payload
+            # runs once, in the page's ?format=json fetch (it used to run twice
+            # in series, which pushed wide date ranges past maxDuration).
+            owner_options = build_owner_options(db)
             html = render_html(
                 year=year,
                 month=month,
                 touch_year=touch_year,
                 touch_month=touch_month,
-                owner_options=payload["owner_options"],
+                owner_options=owner_options,
                 selected_team=normalize_team(team),
                 selected_owner=owner_id,
                 selected_lead_source=lead_source,

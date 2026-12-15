@@ -99,7 +99,8 @@ class OverviewContractTests(unittest.TestCase):
 
     def test_sold_date_loop_still_feeds_only_two_touch(self):
         sold_date_loop = SC_OVERVIEW_SRC.split("if not sold_date_in_window(contact, touch_start_local, touch_end_local):", 1)[1]
-        sold_date_loop = sold_date_loop.split("for doc in db.collection", 1)[0]
+        # The sold-date Two-Touch tally lives in its own helper (_tally_touch_sale).
+        sold_date_loop = sold_date_loop.split("\ndef ", 1)[0]
         self.assertNotIn('owner_rows[owner]["sales"]', sold_date_loop)
         self.assertIn('touch_rows[owner]["sales_total"] += 1', sold_date_loop)
 
@@ -150,7 +151,7 @@ class OverviewContractTests(unittest.TestCase):
         payload = {"owner_options": [], "totals": {"sales": 4}}
         with patch.object(sc_overview, "get_db", return_value=object()), patch.object(
             sc_overview, "build_payload", return_value=payload
-        ):
+        ), patch.object(sc_overview, "build_owner_options", return_value=[]):
             html_req = _Request("/api/sc_overview")
             sc_overview.handler.do_GET(html_req)
             self.assertEqual(html_req.status, 200)

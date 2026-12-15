@@ -996,6 +996,59 @@ class RetentionReliableLinkTests(unittest.TestCase):
         _o, row, _db = one_link_check("Kevin Dzimian", "2026-08-11", cancelled, matched_rows=full)
         self.assertEqual((row["flag"], row["unconfirmed"], row["uncertain"]), (False, False, True))
 
+    def _sales_link_check(self, sales):
+        """match_sales_to_report -> _slim_missing -> retention_check for one
+        Retention project "John Smith" sold 2026-11-02; each sale contact's
+        opp sits in Sale Cancelled."""
+        project = {"section": "Retention / Cancelled", "ops_step": "Retention", "project_number": "R-1",
+                   "customer": "John Smith", "sale_date": "2026-11-02", "rep": "R"}
+        slim = ingest_mod._slim_missing(mp.match_sales_to_report(sales, [project], "2026-12-10"))
+        cids = sorted({s["contact_id"] for s in sales})
+        db = FakeDb(rows={
+            "ghl_contacts_v2": [],
+            "ghl_opportunities_v2": [{"id": "o-" + c, "contactId": c, "pipelineId": "p1", "pipelineStageId": CANCELLED_BUFFALO, "status": "lost"} for c in cids],
+            "ghl_pipelines_v2": [],
+        })
+        out = ingest_mod.retention_check(db, {"report_date": "2026-12-10", "projects": [project], "missing_sales": slim},
+                                         now=datetime(2026, 12, 11, 14, 0, tzinfo=timezone.utc))
+        return slim, out["rows"][0]
+
+    def test_sales_list_same_name_tie_stays_flagged(self):
+        sales = [
+            {"contact_id": "c-near", "customer": "John Smith", "sold_date": "2026-11-03", "salesperson": "R"},
+            {"contact_id": "c-far", "customer": "John Smith", "sold_date": "2026-11-30", "salesperson": "R"},
+        ]
+        slim, row = self._sales_link_check(sales)
+        self.assertEqual(slim["matched_rows"], [{"contact_id": "c-near", "project_number": "R-1", "match": "exact", "ambiguous": True}])
+        self.assertEqual([m["contact_id"] for m in slim["missing"]], ["c-far"])  # missing list unchanged
+        self.assertEqual((row["contact_id"], row["match"], row["ghl_stage"]), ("c-near", "sale:exact (ambiguous)", "Sale Cancelled"))
+        self.assertTrue(row["flag"])
+        self.assertTrue(row["unconfirmed"])
+        self.assertTrue(row["uncertain"])
+        self.assertIn("check match", row["note"])
+
+    def test_sales_list_single_exact_still_clears(self):
+        slim, row = self._sales_link_check([{"contact_id": "c-1", "customer": "John Smith", "sold_date": "2026-11-03", "salesperson": "R"}])
+        self.assertNotIn("ambiguous", slim["matched_rows"][0])
+        self.assertEqual((row["match"], row["flag"], row["unconfirmed"], row["uncertain"]), ("sale:exact", False, False, False))
+
+    def test_sales_list_duplicate_rows_one_contact_is_not_a_tie(self):
+        sales = [
+            {"contact_id": "c-1", "customer": "John Smith", "sold_date": "2026-11-03", "salesperson": "R"},
+            {"contact_id": "c-1", "customer": "John Smith", "sold_date": "2026-11-05", "salesperson": "R"},
+        ]
+        _slim, row = self._sales_link_check(sales)
+        self.assertEqual((row["match"], row["flag"], row["unconfirmed"]), ("sale:exact", False, False))
+
+    def test_sales_list_worse_tier_contact_is_not_a_tie(self):
+        # A nickname-tier (Jon) sale does not tie an exact (John) link.
+        sales = [
+            {"contact_id": "c-1", "customer": "John Smith", "sold_date": "2026-11-03", "salesperson": "R"},
+            {"contact_id": "c-2", "customer": "Johnny Smith", "sold_date": "2026-11-02", "salesperson": "R"},
+        ]
+        _slim, row = self._sales_link_check(sales)
+        self.assertEqual((row["contact_id"], row["match"], row["flag"]), ("c-1", "sale:exact", False))
+
     def test_links_without_reliable_field_are_conservative(self):
         projects = [{"ops_step": "Retention", "project_number": n, "customer": "A B"} for n in ("E", "S", "SE")]
         links = {"E": {"contact_id": "c", "match": "exact"}, "S": {"contact_id": "c", "match": "spelling"},

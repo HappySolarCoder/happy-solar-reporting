@@ -702,6 +702,24 @@ def _possible_project(sale: dict[str, Any], projects: list[dict[str, Any]], used
     return hits[0] if len(hits) == 1 else ""
 
 
+def _sale_link_tied(sales: list[dict[str, Any]], project: dict[str, Any] | None, tier: str) -> bool:
+    """True when two or more different sold contacts match the project at the
+    chosen tier or better (match_tier). Uses the full sales list, not only the
+    window. Repeat rows for one contact_id count once; a sale with no
+    contact_id counts as its own contact (cannot tell, so it ties)."""
+    if project is None:
+        return True
+    rank = _TIER_RANK.get(tier, 9)
+    ids: set[str] = set()
+    for i, s in enumerate(sales):
+        t = match_tier(s, project)
+        if t and _TIER_RANK[t] <= rank:
+            ids.add(str(s.get("contact_id") or "") or f"#row{i}")
+            if len(ids) > 1:
+                return True
+    return False
+
+
 def match_sales_to_report(
     sales: list[dict[str, Any]],
     projects: list[dict[str, Any]],
@@ -735,6 +753,7 @@ def match_sales_to_report(
             continue
         used_sales[i] = (number, tier)
         used_projects.add(number)
+    by_number = {p.get("project_number", ""): p for p in projects}
     missing, matched, waiting = [], [], []
     for i, s in enumerate(in_window):
         row = {
@@ -746,7 +765,10 @@ def match_sales_to_report(
         }
         if i in used_sales:
             number, tier = used_sales[i]
-            matched.append({**row, "project_number": number, "match": tier})
+            m = {**row, "project_number": number, "match": tier}
+            if _sale_link_tied(sales, by_number.get(number), tier):
+                m["ambiguous"] = True
+            matched.append(m)
         elif row["business_days"] >= min_business_days:
             row["possible_project"] = _possible_project(s, projects, used_projects)
             missing.append(row)

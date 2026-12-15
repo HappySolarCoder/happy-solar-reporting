@@ -155,7 +155,8 @@ def momentum_sales(db, start: str, end: str) -> list[dict[str, Any]]:
 def _slim_missing(result: dict[str, Any]) -> dict[str, Any]:
     out = dict(result)
     out["matched_rows"] = [
-        {"contact_id": r["contact_id"], "project_number": r["project_number"], "match": r["match"]}
+        {"contact_id": r["contact_id"], "project_number": r["project_number"], "match": r["match"],
+         **({"ambiguous": True} if r.get("ambiguous") else {})}
         for r in result.get("matched_rows") or []
     ]
     return out
@@ -227,11 +228,14 @@ def retention_check(db, snap: dict[str, Any], *, stage_ids: tuple[Any, Any] | No
             tier = str(m.get("match") or "")
             # Stored matched_rows are slim (no sale-side name/date): only an
             # exact tier is reliable unless the row still carries them.
+            # "ambiguous" = another sold contact ties at this tier or better
+            # (set by match_sales_to_report); never reliable.
+            ambiguous = bool(m.get("ambiguous"))
             links[p["project_number"]] = {
                 "contact_id": m["contact_id"],
-                "match": "sale:" + tier,
-                "uncertain": tier in RETENTION_UNCERTAIN_TIERS,
-                "reliable": link_reliable(tier, False, p, m.get("customer"), m.get("sold_date")),
+                "match": "sale:" + tier + (" (ambiguous)" if ambiguous else ""),
+                "uncertain": ambiguous or tier in RETENTION_UNCERTAIN_TIERS,
+                "reliable": link_reliable(tier, ambiguous, p, m.get("customer"), m.get("sold_date")),
             }
     rest = [p for p in projects if p.get("project_number") not in links]
     if rest:

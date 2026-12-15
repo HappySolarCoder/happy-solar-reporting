@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -722,8 +722,9 @@ class RetentionCheckTests(unittest.TestCase):
         # lastName: one query per 30 distinct spellings (typo candidates included);
         # opportunities and pipelines: one query each here.
         snap = retention_snapshot()
-        linked = {r["project_number"] for r in snap["missing_sales"]["matched_rows"]}
-        spellings = {v for p in snap["projects"] if mp.is_retention(p) and p["project_number"] not in linked
+        # Every Retention project: unlinked ones for the contact path, the
+        # sale:exact one (R-CANCEL) for the GHL contact tie check. One batch.
+        spellings = {v for p in snap["projects"] if mp.is_retention(p)
                      for v in mp.last_name_variants(p["customer"])}
         contact_queries = [q for q in db.queries if q[0] == "ghl_contacts_v2"]
         self.assertEqual(len(contact_queries), -(-len(spellings) // 30))
@@ -1048,6 +1049,109 @@ class RetentionReliableLinkTests(unittest.TestCase):
         ]
         _slim, row = self._sales_link_check(sales)
         self.assertEqual((row["contact_id"], row["match"], row["flag"]), ("c-1", "sale:exact", False))
+
+    def _windowed_sales_link_check(self, all_sales, contacts=None, project_sale_date="2026-10-20"):
+        """Real path for report 2026-12-10: the loader only returns sales sold
+        from 2026-10-11 (report date - MISSING_SALE_LOOKBACK_DAYS) to the
+        report date; then match_sales_to_report -> _slim_missing ->
+        retention_check. ghl_contacts_v2 holds every sold contact (also the
+        ones outside the loaded range). Every opp is Sale Cancelled."""
+        report = "2026-12-10"
+        start = (date.fromisoformat(report) - timedelta(days=mp.MISSING_SALE_LOOKBACK_DAYS)).isoformat()
+        self.assertEqual(start, "2026-10-11")
+        loaded = [s for s in all_sales if start <= s["sold_date"] <= report]
+        project = {"section": "Retention / Cancelled", "ops_step": "Retention", "project_number": "R-1",
+                   "customer": "John Smith", "sale_date": project_sale_date, "rep": "R"}
+        slim = ingest_mod._slim_missing(mp.match_sales_to_report(loaded, [project], report))
+        if contacts is None:
+            contacts = [{"id": s["contact_id"], "firstName": s["customer"].split()[0], "lastName": s["customer"].split()[-1],
+                         "customFields": _sold_cf(s["sold_date"])} for s in all_sales]
+        cids = sorted({c["id"] for c in contacts} | {s["contact_id"] for s in all_sales})
+        db = FakeDb(rows={
+            "ghl_contacts_v2": contacts,
+            "ghl_opportunities_v2": [{"id": "o-" + c, "contactId": c, "pipelineId": "p1", "pipelineStageId": CANCELLED_BUFFALO, "status": "lost"} for c in cids],
+            "ghl_pipelines_v2": [],
+        })
+        out = ingest_mod.retention_check(db, {"report_date": report, "projects": [project], "missing_sales": slim},
+                                         now=datetime(2026, 12, 11, 14, 0, tzinfo=timezone.utc))
+        return slim, out["rows"][0], db
+
+    def assertTiedRed(self, slim, row):
+        # The loaded window alone sees one contact: the sales-side flag is not set.
+        self.assertEqual(slim["matched_rows"], [{"contact_id": "c-a", "project_number": "R-1", "match": "exact"}])
+        self.assertEqual((row["contact_id"], row["match"], row["ghl_stage"]), ("c-a", "sale:exact (ambiguous)", "Sale Cancelled"))
+        self.assertTrue(row["flag"])
+        self.assertTrue(row["unconfirmed"])
+        self.assertTrue(row["uncertain"])
+        self.assertIn("check match", row["note"])
+
+    def test_same_name_contact_sold_before_loaded_range_stays_red(self):
+        sales = [
+            {"contact_id": "c-a", "customer": "John Smith", "sold_date": "2026-10-20", "salesperson": "R"},
+            {"contact_id": "c-b", "customer": "John Smith", "sold_date": "2026-10-05", "salesperson": "R"},  # not loaded
+        ]
+        slim, row, db = self._windowed_sales_link_check(sales)
+        self.assertTiedRed(slim, row)
+        self.assertEqual(len([q for q in db.queries if q[0] == "ghl_contacts_v2"]), 1)
+
+    def test_same_name_contact_sold_after_report_date_stays_red(self):
+        # Project sold 2026-11-20 (in the loaded range, 14 business days before the report);
+        # B sold 2026-12-12, after the report date, so the loader never returns it.
+        sales = [
+            {"contact_id": "c-a", "customer": "John Smith", "sold_date": "2026-11-20", "salesperson": "R"},
+            {"contact_id": "c-b", "customer": "John Smith", "sold_date": "2026-12-12", "salesperson": "R"},
+        ]
+        slim, row, _db = self._windowed_sales_link_check(sales, project_sale_date="2026-11-20")
+        self.assertTiedRed(slim, row)
+
+    def test_same_name_contact_without_sold_date_stays_red(self):
+        contacts = [
+            {"id": "c-a", "firstName": "John", "lastName": "Smith", "customFields": _sold_cf("2026-10-20")},
+            {"id": "c-b", "firstName": "John", "lastName": "Smith", "customFields": []},
+        ]
+        slim, row, _db = self._windowed_sales_link_check(
+            [{"contact_id": "c-a", "customer": "John Smith", "sold_date": "2026-10-20", "salesperson": "R"}], contacts=contacts)
+        self.assertTiedRed(slim, row)
+
+    def test_single_same_name_contact_in_ghl_still_clears(self):
+        sales = [{"contact_id": "c-a", "customer": "John Smith", "sold_date": "2026-10-20", "salesperson": "R"}]
+        contacts = [
+            {"id": "c-a", "firstName": "John", "lastName": "Smith", "customFields": _sold_cf("2026-10-20")},
+            # Other Smiths that cannot be this customer at the exact tier.
+            {"id": "c-jane", "firstName": "Jane", "lastName": "Smith", "customFields": _sold_cf("2026-10-30")},
+            {"id": "c-old", "firstName": "John", "lastName": "Smith", "customFields": _sold_cf("2025-01-10")},
+            {"id": "c-lead", "firstName": "Mary", "lastName": "Smith", "customFields": []},
+        ]
+        slim, row, _db = self._windowed_sales_link_check(sales, contacts=contacts)
+        self.assertEqual((row["contact_id"], row["match"], row["flag"], row["unconfirmed"], row["uncertain"]),
+                         ("c-a", "sale:exact", False, False, False))
+        self.assertNotIn("note", row)
+
+    def test_tie_check_lookup_failure_never_clears(self):
+        class Boom(FakeDb):
+            def collection(self, name):
+                if name == "ghl_contacts_v2":
+                    raise RuntimeError("mirror down")
+                return super().collection(name)
+
+        snap = {"report_date": "2026-12-10",
+                "projects": [{"section": "Retention / Cancelled", "ops_step": "Retention", "project_number": "R-1",
+                              "customer": "John Smith", "sale_date": "2026-10-20"}],
+                "missing_sales": {"missing": [], "matched_rows": [{"contact_id": "c-a", "project_number": "R-1", "match": "exact"}]}}
+        with self.assertRaises(RuntimeError):
+            ingest_mod.retention_check(Boom(), snap)
+        db = Boom()
+        loader = lambda d, s: ingest_mod.retention_check(d, s, now=datetime(2026, 12, 11, 14, 0, tzinfo=timezone.utc))
+        ingest_mod.ingest(db, fixture_bytes(), FILENAME, {"kind": "upload"}, sales_loader=no_sales, retention_loader=loader)
+        self.assertEqual(db.data[("momentum_pipeline_v1", "latest")]["retention_check"], {"error": "retention_unavailable"})
+
+    def test_contact_ties_link_compares_ids_as_strings(self):
+        p = {"customer": "John Smith", "sale_date": "2026-10-20"}
+        same = [{"id": "123", "customer": "John Smith", "sold_date": "2026-10-20"}]
+        self.assertFalse(mp.contact_ties_link(p, same, 123, "exact"))
+        self.assertTrue(mp.contact_ties_link(p, same, "999", "exact"))
+        # A worse tier than the link does not tie.
+        self.assertFalse(mp.contact_ties_link(p, [{"id": "x", "customer": "Johnny Smith", "sold_date": "2026-10-20"}], "a", "exact"))
 
     def test_links_without_reliable_field_are_conservative(self):
         projects = [{"ops_step": "Retention", "project_number": n, "customer": "A B"} for n in ("E", "S", "SE")]

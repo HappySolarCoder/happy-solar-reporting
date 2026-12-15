@@ -704,9 +704,13 @@ def _possible_project(sale: dict[str, Any], projects: list[dict[str, Any]], used
 
 def _sale_link_tied(sales: list[dict[str, Any]], project: dict[str, Any] | None, tier: str) -> bool:
     """True when two or more different sold contacts match the project at the
-    chosen tier or better (match_tier). Uses the full sales list, not only the
-    window. Repeat rows for one contact_id count once; a sale with no
-    contact_id counts as its own contact (cannot tell, so it ties)."""
+    chosen tier or better (match_tier), among the sales passed in. At ingest
+    that is the loaded list only (report date minus MISSING_SALE_LOOKBACK_DAYS
+    up to the report date), so a same-name contact sold before that range or
+    after the report date is not seen here; retention_check closes that gap
+    with contact_ties_link against ghl_contacts_v2. Repeat rows for one
+    contact_id count once; a sale with no contact_id counts as its own
+    contact (cannot tell, so it ties)."""
     if project is None:
         return True
     rank = _TIER_RANK.get(tier, 9)
@@ -922,6 +926,33 @@ def best_contact_match(project: dict[str, Any], contacts: Iterable[dict[str, Any
     best = scored[0]
     ties = {cid for rank, cid, _t in scored if rank == best[0]}
     return best[1], best[2], len(ties) > 1
+
+
+def contact_ties_link(project: dict[str, Any], contacts: Iterable[dict[str, Any]], linked_id: Any, tier: str) -> bool:
+    """True when a contact other than linked_id could be the project's
+    customer at the link's tier or better.
+
+    contacts: {"id", "customer", "sold_date"} (as retention_check builds them
+    from ghl_contacts_v2). Another contact ties when match_tier gives the
+    link's tier or better, or when it has no Sold Date and the same last name
+    + a compatible first name (the name_only rule best_contact_match uses).
+    Ids are compared as strings.
+    """
+    rank = _TIER_RANK.get(_text(tier, 40), 9)
+    linked = str(linked_id or "")
+    pf, pl = name_key(project.get("customer"))
+    for c in contacts:
+        cid = str(c.get("id") or "")
+        if not cid or cid == linked:
+            continue
+        t = match_tier({"customer": c.get("customer"), "sold_date": c.get("sold_date")}, project)
+        if t and _TIER_RANK[t] <= rank:
+            return True
+        if not c.get("sold_date"):
+            cf, cl = name_key(c.get("customer"))
+            if cl and cl == pl and first_names_compatible(cf, pf):
+                return True
+    return False
 
 
 def _one_edit_same_length(a: str, b: str) -> bool:

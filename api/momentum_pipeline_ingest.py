@@ -55,6 +55,7 @@ from metrics.momentum_pipeline_report import (
     best_contact_match,
     build_retention_check,
     carry_stage_since,
+    contact_ties_link,
     is_retention,
     last_name_variants,
     link_reliable,
@@ -209,7 +210,11 @@ def retention_check(db, snap: dict[str, Any], *, stage_ids: tuple[Any, Any] | No
 
     Links each ops_step == "Retention" project to a contact: matched_rows from
     the missing-sales check first, then match_tier (name + sale date) against
-    ghl_contacts_v2 by lastName. The stage comes from all of that contact's
+    ghl_contacts_v2 by lastName. A sales-list link that would be reliable is
+    also checked against the same ghl_contacts_v2 lookup (contact_ties_link):
+    the sales list only covers the loaded window, so another contact with the
+    same name sold outside it marks the link ambiguous (stays red). The
+    contacts are loaded once for both uses. The stage comes from all of that contact's
     ghl_opportunities_v2 rows (contactId in chunks of 30), so a project that
     sits in another stage is still seen. Bounded: about one query per 30
     values per collection, plus the pipeline docs for stage names.
@@ -232,15 +237,21 @@ def retention_check(db, snap: dict[str, Any], *, stage_ids: tuple[Any, Any] | No
             # (set by match_sales_to_report); never reliable.
             ambiguous = bool(m.get("ambiguous"))
             links[p["project_number"]] = {
-                "contact_id": m["contact_id"],
+                "contact_id": str(m["contact_id"]),
+                "tier": tier,
                 "match": "sale:" + tier + (" (ambiguous)" if ambiguous else ""),
                 "uncertain": ambiguous or tier in RETENTION_UNCERTAIN_TIERS,
                 "reliable": link_reliable(tier, ambiguous, p, m.get("customer"), m.get("sold_date")),
             }
+    # A sales-list link that would clear is only as good as the loaded sales
+    # window: a same-name contact sold before it (or after the report date)
+    # was never compared. Those projects also get the lastName lookup below.
+    tie_check = [p for p in projects if (links.get(p.get("project_number")) or {}).get("reliable")]
     rest = [p for p in projects if p.get("project_number") not in links]
-    if rest:
-        lasts = [v for p in rest for v in last_name_variants(p.get("customer"))]
-        contacts: dict[str, dict[str, Any]] = {}
+    contacts: dict[str, dict[str, Any]] = {}
+    if rest or tie_check:
+        lasts = [v for p in rest + tie_check for v in last_name_variants(p.get("customer"))]
+        # Errors propagate: ingest stores retention_unavailable, nothing clears.
         for s in _stream_in(db, CONTACT_COLLECTION, "lastName", lasts, RETENTION_CONTACT_FIELDS):
             d = s.to_dict() or {}
             cid = str(d.get("id") or getattr(s, "id", "") or "")
@@ -251,6 +262,13 @@ def retention_check(db, snap: dict[str, Any], *, stage_ids: tuple[Any, Any] | No
                 if isinstance(cf, dict) and str(cf.get("id") or "") == SOLD_DATE_FIELD_ID:
                     raw = cf.get("value") if cf.get("value") not in (None, "") else cf.get("fieldValueString")
             contacts[cid] = {"id": cid, "customer": _contact_name(d), "sold_date": _sold_day(raw)}
+    for p in tie_check:
+        link = links[p["project_number"]]
+        if contact_ties_link(p, contacts.values(), link["contact_id"], link["tier"]):
+            link.update(match="sale:" + link["tier"] + " (ambiguous)", uncertain=True, reliable=False)
+    for link in links.values():
+        link.pop("tier", None)
+    if rest:
         for p in rest:
             hit = best_contact_match(p, contacts.values())
             if hit:

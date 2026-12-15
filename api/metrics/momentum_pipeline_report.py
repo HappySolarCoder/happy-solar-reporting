@@ -65,7 +65,10 @@ DESIGN_AGING_RED_AFTER_DAYS = 21
 
 # Retention vs GHL "Sale Cancelled" check (read-only, computed at ingest).
 RETENTION_OPS_STEP = "Retention"
-RETENTION_UNCERTAIN_TIERS = frozenset({"household", "spelling", "name_only"})
+RETENTION_UNCERTAIN_TIERS = frozenset({"nickname", "household", "spelling", "name_only"})
+# A row is cleared (flag False) only on a reliable link: see link_reliable.
+RETENTION_STRICT_SPELLING_DAYS = 7
+RETENTION_UNCONFIRMED_NOTE = "check match: GHL contact not confirmed as this customer"
 
 PROJECT_COLUMNS = {
     "Project Number": "project_number",
@@ -832,16 +835,42 @@ def last_name_variants(customer: Any) -> list[str]:
         return []
     bare = re.sub(r"['’`]", "", raw)
     parts = [raw] + ([bare] if bare != raw else []) + ([x for x in bare.split("-") if x] if "-" in bare else [])
+    # Multi-word last names ("Maria De La Cruz"): GHL may hold the whole tail
+    # ("De La Cruz") or the last two words ("La Cruz") as lastName.
+    tails: list[str] = []
+    if "," in text:
+        last_toks = toks
+    else:
+        last_toks = toks[1:]
+    if len(last_toks) >= 2:
+        for tail in (" ".join(last_toks), " ".join(last_toks[-2:])):
+            if tail not in tails:
+                tails.append(tail)
     out: list[str] = []
-    for part in parts:
-        for v in (part, part.title(), part.lower(), part.upper(), part[:1].upper() + part[1:].lower()):
+    for part in parts + tails:
+        for v in (part, part.title(), part.lower(), part.upper(), part[:1].upper() + part[1:].lower(), *_mc_variants(part)):
             if v and v not in out:
                 out.append(v)
     for typo in _typo_candidates(bare.lower()):
         v = typo[:1].upper() + typo[1:]
         if v not in out:
             out.append(v)
-    return out
+    return out[:LAST_NAME_MAX_VARIANTS]
+
+
+LAST_NAME_MAX_VARIANTS = 45  # per project; exact/case spellings come first, typo spellings last
+
+
+def _mc_variants(part: str) -> list[str]:
+    """MCDONALD / mcdonald -> McDonald; MACDONALD -> MacDonald (same prefix only)."""
+    low = part.lower()
+    if not low.isalpha():
+        return []
+    if low.startswith("mac") and len(low) >= 6:
+        return ["Mac" + low[3:].title()]
+    if low.startswith("mc") and len(low) >= 5:
+        return ["Mc" + low[2:].title()]
+    return []
 
 
 def best_contact_match(project: dict[str, Any], contacts: Iterable[dict[str, Any]]) -> tuple[str, str, bool] | None:
@@ -871,6 +900,60 @@ def best_contact_match(project: dict[str, Any], contacts: Iterable[dict[str, Any
     best = scored[0]
     ties = {cid for rank, cid, _t in scored if rank == best[0]}
     return best[1], best[2], len(ties) > 1
+
+
+def _one_edit_same_length(a: str, b: str) -> bool:
+    """Same length, one substitution or one adjacent transposition."""
+    if not a or len(a) != len(b) or a == b:
+        return False
+    diff = [i for i in range(len(a)) if a[i] != b[i]]
+    if len(diff) == 1:
+        return True
+    return len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]]
+
+
+def strict_spelling_match(customer_a: Any, date_a: Any, customer_b: Any, date_b: Any) -> bool:
+    """Identical first name (name_key), last names of the same length that
+    differ by one substitution or transposition (Dzimian/Dzimiam), and dates
+    within RETENTION_STRICT_SPELLING_DAYS."""
+    af, al = name_key(customer_a)
+    bf, bl = name_key(customer_b)
+    if not af or af != bf or not _one_edit_same_length(al, bl):
+        return False
+    if not date_a or not date_b:
+        return False
+    gap = _days(str(date_a), str(date_b))
+    return gap is not None and abs(gap) <= RETENTION_STRICT_SPELLING_DAYS
+
+
+def link_reliable(
+    tier: Any,
+    ambiguous: bool,
+    project: dict[str, Any] | None = None,
+    other_customer: Any = None,
+    other_date: Any = None,
+) -> bool:
+    """May a Sale Cancelled stage on this link clear the Retention flag?
+
+    Reliable: tier "exact" and not ambiguous, or tier "spelling" that is also a
+    strict_spelling_match (needs the GHL-side name and date). Everything else
+    (nickname, household, other spelling, name_only, ambiguous) is not.
+    """
+    tier = _text(tier, 40)
+    if ambiguous or not tier:
+        return False
+    if tier == "exact":
+        return True
+    if tier == "spelling" and project is not None and other_customer:
+        return strict_spelling_match(project.get("customer"), project.get("sale_date"), other_customer, other_date)
+    return False
+
+
+def _link_is_reliable(link: dict[str, Any]) -> bool:
+    """Links stored without "reliable" count only as an unambiguous exact tier."""
+    if "reliable" in link:
+        return bool(link.get("reliable"))
+    return _text(link.get("match"), 60) in ("exact", "sale:exact")
 
 
 def _opp_deleted(opp: dict[str, Any]) -> bool:
@@ -933,26 +1016,36 @@ def build_retention_check(
         seen.add(number)
         link = links.get(number) or {}
         cid = link.get("contact_id") or None
+        unconfirmed = False
         if cid:
             stage, stages, flag = classify_retention_stage(opps_by_contact.get(cid) or [], stage_names, sold_ids, cancelled_ids)
+            unconfirmed = not _link_is_reliable(link)
+            if unconfirmed:
+                # A possibly-wrong person's Sale Cancelled never clears the row.
+                flag = True
         else:
             stage, stages, flag = "not found", [], True
-        rows.append({
+        row = {
             "project_number": number,
             "customer": p.get("customer", ""),
             "sale_date": p.get("sale_date"),
             "contact_id": cid,
             "match": link.get("match") or None,
-            "uncertain": bool(link.get("uncertain")),
+            "uncertain": bool(link.get("uncertain")) or unconfirmed,
+            "unconfirmed": unconfirmed,
             "ghl_stage": stage,
             "ghl_stages": stages,
             "flag": flag,
-        })
+        }
+        if unconfirmed:
+            row["note"] = RETENTION_UNCONFIRMED_NOTE
+        rows.append(row)
     rows.sort(key=lambda r: (not r["flag"], r["project_number"]))
     return {
         "checked_at": checked_at,
         "total": len(rows),
         "flagged": sum(1 for r in rows if r["flag"]),
+        "unconfirmed": sum(1 for r in rows if r["unconfirmed"]),
         "rows": rows,
     }
 
@@ -995,15 +1088,33 @@ def retention_view(block: Any) -> dict[str, Any]:
         if isinstance(block, dict) and block.get("error"):
             out["error"] = _text(block["error"], 120)
         return out
-    rows = block["rows"]
+    rows = [_retention_view_row(r) for r in block["rows"] if isinstance(r, dict)]
     return {
         "available": True,
         "checked_at": block.get("checked_at", ""),
         "total": len(rows),
         "flagged": sum(1 for r in rows if r.get("flag")),
         "uncertain": sum(1 for r in rows if r.get("uncertain")),
+        "unconfirmed": sum(1 for r in rows if r.get("unconfirmed")),
         "rows": rows,
     }
+
+
+def _retention_view_row(r: dict[str, Any]) -> dict[str, Any]:
+    """Copy of a stored row for the page. An unconfirmed link is always red
+    with the check badge; the note rides in the GHL stage and match text,
+    which the page renders through esc(). ghl_stage_found keeps the raw stage."""
+    out = dict(r)
+    if r.get("unconfirmed") and r.get("contact_id"):
+        note = _text(r.get("note") or RETENTION_UNCONFIRMED_NOTE, 160)
+        stage = _text(r.get("ghl_stage"), 120)
+        out["flag"] = True
+        out["uncertain"] = True
+        out["note"] = note
+        out["ghl_stage_found"] = r.get("ghl_stage")
+        out["ghl_stage"] = stage + " (" + note + ")"
+        out["match"] = (_text(r.get("match"), 60) or "match") + " - " + note
+    return out
 
 
 def _median(values: list[int]) -> float | None:

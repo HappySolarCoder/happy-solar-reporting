@@ -380,14 +380,15 @@ __BLOOM_FRAME__
           return;
         }
         meta.textContent = (rc.flagged || 0) + " of " + (rc.total || 0) + " Retention projects are not Sale Cancelled in GHL (flagged red)." +
-          (rc.uncertain ? " " + rc.uncertain + " name matches need a check." : "") + " Matched by name + sale date; verify the contact ID.";
+          (rc.uncertain ? " " + rc.uncertain + " name matches need a check." : "") +
+          (rc.unconfirmed ? " " + rc.unconfirmed + " are kept red because the GHL match is not reliable." : "") + " Matched by name + sale date; verify the contact ID.";
         const rows = rc.rows || [];
         if (!rows.length) { body.innerHTML = '<tr><td colspan="7">No Retention projects on this report.</td></tr>'; return; }
         body.innerHTML = rows.map(function (r) {
           const stages = (r.ghl_stages || []).length > 1 ? " (" + (r.ghl_stages || []).join(", ") + ")" : "";
           return '<tr' + (r.flag ? ' class="mp-flag"' : "") + ">" + [
             td(esc(r.project_number)), td(esc(r.customer)), td(esc(dash(r.sale_date))), td(esc(r.ghl_stage) + esc(stages)),
-            td(r.flag ? '<span class="mp-redflag">' + (r.contact_id ? "Not cancelled" : "No GHL match") + "</span>" : "—"),
+            td(r.flag ? '<span class="mp-redflag">' + (r.contact_id ? (r.unconfirmed ? "Unconfirmed match" : "Not cancelled") : "No GHL match") + "</span>" : "—"),
             td(esc(dash(r.contact_id))), td(esc(dash(r.match)) + (r.uncertain ? ' <span class="mp-check">check</span>' : ""))
           ].join("") + "</tr>";
         }).join("");

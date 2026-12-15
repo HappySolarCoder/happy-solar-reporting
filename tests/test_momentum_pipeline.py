@@ -58,9 +58,9 @@ class FakeDoc:
 
 
 class FakeQuerySnap:
-    def __init__(self, data):
+    def __init__(self, data, doc_id=None):
         self._data = data
-        self.id = data.get("id", "")
+        self.id = doc_id if doc_id is not None else data.get("id", "")
 
     def to_dict(self):
         return dict(self._data)
@@ -96,6 +96,17 @@ class FakeColl:
 
     def where(self, field, op, values):
         return FakeQuery(self.store, self.name, field, op, values)
+
+    def stream(self):
+        """Whole-collection stream. A row's "_doc_id" is the snapshot id (the
+        stored doc may lack an "id" field)."""
+        self.store.queries.append((self.name, None, ()))
+        out = []
+        for row in self.store.rows.get(self.name, []):
+            self.store.query_reads += 1
+            data = {k: v for k, v in row.items() if k != "_doc_id"}
+            out.append(FakeQuerySnap(data, row.get("_doc_id", data.get("id", ""))))
+        return out
 
 
 class FakeDb:
@@ -882,6 +893,194 @@ class RetentionFuzzyLastNameTests(unittest.TestCase):
         # The fake only returns contacts whose lastName was in a query; both GHL spellings were asked for.
         asked = {v for name, field, values in db.queries if name == "ghl_contacts_v2" for v in values}
         self.assertTrue({"Oconnor", "Dzimiam"} <= asked)
+
+
+def _sold_cf(day):
+    return [{"id": "P9oBjgbZjJdeE0OkBj9T", "value": f"{day}T04:00:00.000Z"}] if day else []
+
+
+def one_link_check(project_customer, sale_date, contacts, stage_id=CANCELLED_BUFFALO, matched_rows=None, pipelines=None):
+    """Run retention_check for one Retention project against the given
+    contacts [(id, first, last, sold_day)], each with one opp in stage_id."""
+    db = FakeDb(rows={
+        "ghl_contacts_v2": [{"id": cid, "firstName": f, "lastName": l, "customFields": _sold_cf(d)} for cid, f, l, d in contacts],
+        "ghl_opportunities_v2": [{"id": "o-" + cid, "contactId": cid, "pipelineId": "p1", "pipelineStageId": stage_id, "status": "open"}
+                                 for cid, *_rest in contacts],
+        "ghl_pipelines_v2": pipelines if pipelines is not None else [
+            {"id": "p1", "stages": [{"id": "stage-demo", "name": "Demo-Negotiating"}, {"id": SOLD_BUFFALO, "name": "Sold"}]},
+        ],
+    })
+    snap = {
+        "report_date": "2026-12-11",
+        "projects": [{"section": "Retention / Cancelled", "ops_step": "Retention", "project_number": "R-1",
+                      "customer": project_customer, "sale_date": sale_date}],
+        "missing_sales": {"missing": [], "matched_rows": matched_rows or []},
+    }
+    out = ingest_mod.retention_check(db, snap, now=datetime(2026, 12, 11, 14, 0, tzinfo=timezone.utc))
+    return out, out["rows"][0], db
+
+
+class RetentionReliableLinkTests(unittest.TestCase):
+    """A Sale Cancelled stage clears the red flag only on a reliable link."""
+
+    def assertUnconfirmed(self, row, cid, match):
+        self.assertEqual((row["contact_id"], row["match"], row["ghl_stage"]), (cid, match, "Sale Cancelled"))
+        self.assertTrue(row["flag"])
+        self.assertTrue(row["unconfirmed"])
+        self.assertTrue(row["uncertain"])
+        self.assertIn("check match", row["note"])
+
+    def test_spelling_with_different_first_name_stays_flagged(self):
+        out, row, _db = one_link_check("Mary Dzimian", "2026-08-11", [("c-mark", "Mark", "Dzimiam", "2026-08-11")])
+        self.assertUnconfirmed(row, "c-mark", "spelling")
+        self.assertEqual((out["flagged"], out["unconfirmed"]), (1, 1))
+
+    def test_spelling_with_length_differing_last_name_stays_flagged(self):
+        _out, row, _db = one_link_check("Kevin O'Connor", "2026-08-11", [("c-kc", "Kevin", "Connor", "2026-08-12")])
+        self.assertUnconfirmed(row, "c-kc", "spelling")
+
+    def test_household_stays_flagged(self):
+        _out, row, _db = one_link_check("John Smith", "2026-08-11", [("c-jane", "Jane", "Smith", "2026-08-11")])
+        self.assertUnconfirmed(row, "c-jane", "household")
+
+    def test_nickname_stays_flagged_with_check_badge(self):
+        self.assertIn("nickname", mp.RETENTION_UNCERTAIN_TIERS)
+        _out, row, _db = one_link_check("Dan Smith", "2026-08-11", [("c-dani", "Danielle", "Smith", "2026-08-20")])
+        self.assertUnconfirmed(row, "c-dani", "nickname")
+
+    def test_apostrophe_exact_still_clears(self):
+        out, row, _db = one_link_check("Gannon O'Connor", "2026-08-18", [("c-oc", "Gannon", "Oconnor", "2026-08-20")])
+        self.assertEqual((row["contact_id"], row["match"], row["ghl_stage"], row["flag"], row["unconfirmed"]),
+                         ("c-oc", "exact", "Sale Cancelled", False, False))
+        self.assertFalse(row["uncertain"])
+        self.assertNotIn("note", row)
+        self.assertEqual((out["flagged"], out["unconfirmed"]), (0, 0))
+
+    def test_strict_spelling_clears_with_check_badge(self):
+        _out, row, _db = one_link_check("Kevin Dzimian", "2026-08-11", [("c-dz", "Kevin", "Dzimiam", "2026-08-15")])
+        self.assertEqual((row["contact_id"], row["match"], row["flag"], row["unconfirmed"]), ("c-dz", "spelling", False, False))
+        self.assertTrue(row["uncertain"])
+
+    def test_strict_spelling_rule(self):
+        f = mp.strict_spelling_match
+        self.assertTrue(f("Kevin Dzimian", "2026-08-11", "Kevin Dzimiam", "2026-08-18"))
+        self.assertTrue(f("Kevin Dzimian", "2026-08-11", "Kevin Dzimain", "2026-08-11"))  # transposition
+        self.assertFalse(f("Kevin Dzimian", "2026-08-11", "Kevin Dzimiam", "2026-08-19"))  # 8 days
+        self.assertFalse(f("Mary Dzimian", "2026-08-11", "Mark Dzimiam", "2026-08-11"))
+        self.assertFalse(f("Kevin O'Connor", "2026-08-11", "Kevin Connor", "2026-08-11"))
+        self.assertFalse(f("Kevin Dzimian", "2026-08-11", "Kevin Dzmiaim", "2026-08-11"))  # two edits
+        self.assertFalse(f("Kevin Dzimian", None, "Kevin Dzimiam", "2026-08-11"))
+
+    def test_ambiguous_exact_tie_stays_flagged(self):
+        _out, row, _db = one_link_check("Ann Lee", "2026-08-11", [("c-a", "Ann", "Lee", "2026-08-11"), ("c-b", "Ann", "Lee", "2026-08-12")])
+        self.assertEqual(row["match"], "exact (ambiguous)")
+        self.assertTrue(row["flag"])
+        self.assertTrue(row["unconfirmed"])
+        self.assertTrue(row["uncertain"])
+
+    def test_sold_still_flags_on_reliable_link(self):
+        _out, row, _db = one_link_check("Gannon O'Connor", "2026-08-18", [("c-oc", "Gannon", "Oconnor", "2026-08-20")], stage_id=SOLD_BUFFALO)
+        self.assertEqual((row["ghl_stage"], row["flag"], row["unconfirmed"]), ("Sold", True, False))
+
+    def test_sale_linked_rows(self):
+        cancelled = [("c-s", "Zed", "Unrelated", None)]
+        # Slim matched_rows have no sale-side name: only exact is reliable.
+        _o, row, _db = one_link_check("Kevin Dzimian", "2026-08-11", cancelled, matched_rows=[{"contact_id": "c-s", "project_number": "R-1", "match": "spelling"}])
+        self.assertEqual((row["match"], row["flag"], row["unconfirmed"]), ("sale:spelling", True, True))
+        _o, row, _db = one_link_check("Kevin Dzimian", "2026-08-11", cancelled, matched_rows=[{"contact_id": "c-s", "project_number": "R-1", "match": "nickname"}])
+        self.assertEqual((row["flag"], row["unconfirmed"], row["uncertain"]), (True, True, True))
+        _o, row, _db = one_link_check("Kevin Dzimian", "2026-08-11", cancelled, matched_rows=[{"contact_id": "c-s", "project_number": "R-1", "match": "exact"}])
+        self.assertEqual((row["match"], row["flag"], row["unconfirmed"]), ("sale:exact", False, False))
+        # With the sale-side name and date, a strict spelling match is reliable.
+        full = [{"contact_id": "c-s", "project_number": "R-1", "match": "spelling", "customer": "Kevin Dzimiam", "sold_date": "2026-08-12"}]
+        _o, row, _db = one_link_check("Kevin Dzimian", "2026-08-11", cancelled, matched_rows=full)
+        self.assertEqual((row["flag"], row["unconfirmed"], row["uncertain"]), (False, False, True))
+
+    def test_links_without_reliable_field_are_conservative(self):
+        projects = [{"ops_step": "Retention", "project_number": n, "customer": "A B"} for n in ("E", "S", "SE")]
+        links = {"E": {"contact_id": "c", "match": "exact"}, "S": {"contact_id": "c", "match": "spelling"},
+                 "SE": {"contact_id": "c", "match": "sale:exact"}}
+        opps = {"c": [{"pipelineStageId": CANCELLED_BUFFALO}]}
+        out = mp.build_retention_check(projects, links, opps, {}, [SOLD_BUFFALO], [CANCELLED_BUFFALO])
+        flags = {r["project_number"]: r["flag"] for r in out["rows"]}
+        self.assertEqual(flags, {"E": False, "S": True, "SE": False})
+
+    def test_view_counts_and_note(self):
+        snap = retention_snapshot()
+        snap["retention_check"] = mp.build_retention_check(
+            [{"ops_step": "Retention", "project_number": n, "customer": c} for n, c in (("OK", "A B"), ("WRONG", "<b>X</b> Y"), ("SOLD", "C D"))],
+            {"OK": {"contact_id": "c1", "match": "exact", "reliable": True},
+             "WRONG": {"contact_id": "c2", "match": "household", "uncertain": True, "reliable": False},
+             "SOLD": {"contact_id": "c3", "match": "exact", "reliable": True}},
+            {"c1": [{"pipelineStageId": CANCELLED_BUFFALO}], "c2": [{"pipelineStageId": CANCELLED_BUFFALO}],
+             "c3": [{"pipelineStageId": SOLD_BUFFALO}]},
+            {}, [SOLD_BUFFALO], [CANCELLED_BUFFALO])
+        stored = json.loads(json.dumps(snap["retention_check"]))
+        self.assertEqual((stored["total"], stored["flagged"], stored["unconfirmed"]), (3, 2, 1))
+        v = mp.build_view(snap)
+        rc = v["retention_check"]
+        self.assertEqual((rc["total"], rc["flagged"], rc["uncertain"], rc["unconfirmed"]), (3, 2, 1, 1))
+        self.assertEqual(v["kpis"]["retention_flagged"], 2)
+        wrong = next(r for r in rc["rows"] if r["project_number"] == "WRONG")
+        self.assertTrue(wrong["flag"])
+        self.assertEqual(wrong["ghl_stage_found"], "Sale Cancelled")
+        self.assertTrue(wrong["ghl_stage"].startswith("Sale Cancelled ("))
+        self.assertIn("check match", wrong["ghl_stage"])
+        self.assertIn("check match", wrong["match"])
+        self.assertEqual(snap["retention_check"], stored)  # view does not change the stored block
+        ok = next(r for r in rc["rows"] if r["project_number"] == "OK")
+        self.assertEqual((ok["ghl_stage"], ok["flag"]), ("Sale Cancelled", False))
+
+    def test_html_shows_note_escaped(self):
+        html = page_mod.render_momentum_pipeline_html()
+        # The note travels in ghl_stage / match, both rendered through esc();
+        # unconfirmed rows are flag True, so the row gets mp-flag (red) and the check badge.
+        self.assertIn("td(esc(r.ghl_stage) + esc(stages))", html)
+        self.assertIn("td(esc(dash(r.match)) + (r.uncertain ? ' <span class=\"mp-check\">check</span>' : \"\"))", html)
+        self.assertIn("(r.flag ? ' class=\"mp-flag\"' : \"\")", html)
+        self.assertIn("&amp;", html[html.index("function esc("):html.index("function esc(") + 400])
+        # Unconfirmed GHL matches get their own red flag label and a meta sentence.
+        self.assertIn('(r.unconfirmed ? "Unconfirmed match" : "Not cancelled")', html)
+        self.assertIn('<span class="mp-redflag">', html)
+        self.assertIn('(rc.unconfirmed ? " " + rc.unconfirmed + " are kept red because the GHL match is not reliable." : "")', html)
+
+    def test_pipeline_stage_names_stream_with_snap_id(self):
+        # Pipeline doc without an "id" field: snap.id is used.
+        pipelines = [{"_doc_id": "p1", "stages": [{"id": "stage-demo", "name": "Demo-Negotiating"}]},
+                     {"_doc_id": "p-other", "stages": [{"id": "stage-demo", "name": "Wrong Pipeline"}]}]
+        _out, row, db = one_link_check("Gannon O'Connor", "2026-08-18", [("c-oc", "Gannon", "Oconnor", "2026-08-20")],
+                                       stage_id="stage-demo", pipelines=pipelines)
+        self.assertEqual((row["ghl_stage"], row["flag"]), ("Demo-Negotiating", True))
+        self.assertIn(("ghl_pipelines_v2", None, ()), db.queries)
+        self.assertEqual((db.reads, db.writes), (0, 0))
+
+
+class LastNameVariantExtraTests(unittest.TestCase):
+    def test_multi_word_last_name_tails(self):
+        v = mp.last_name_variants("Maria De La Cruz")
+        for want in ("Cruz", "De La Cruz", "de la cruz", "DE LA CRUZ", "La Cruz", "la cruz"):
+            self.assertIn(want, v)
+        self.assertEqual(len(v), len(set(v)))
+        self.assertLessEqual(len(v), mp.LAST_NAME_MAX_VARIANTS)
+        self.assertIn("De La Cruz", mp.last_name_variants("De La Cruz, Maria"))
+
+    def test_mc_mac_case_variants(self):
+        self.assertIn("McDonald", mp.last_name_variants("JOHN MCDONALD"))
+        self.assertIn("MacDonald", mp.last_name_variants("john macdonald"))
+        self.assertNotIn("MacDonald", mp.last_name_variants("JOHN MCDONALD"))  # same prefix only
+        self.assertNotIn("McX", mp.last_name_variants("Al Mcx"))
+
+    def test_variants_bounded_for_long_names(self):
+        for name in ("Maria Del Carmen De La Cruz Gonzalez", "Bartholomew Vanderwoodsenberg", "Ann McWilliamson-Christopherson"):
+            v = mp.last_name_variants(name)
+            self.assertEqual(len(v), len(set(v)))
+            self.assertLessEqual(len(v), 45, name)
+
+    def test_retention_check_finds_mixed_case_and_tail_spellings(self):
+        _o, row, _db = one_link_check("JOHN MCDONALD", "2026-08-11", [("c-mc", "John", "McDonald", "2026-08-11")])
+        self.assertEqual((row["contact_id"], row["match"], row["flag"]), ("c-mc", "exact", False))
+        _o, row, _db = one_link_check("Maria De La Cruz", "2026-08-11", [("c-dlc", "Maria", "De La Cruz", "2026-08-11")])
+        self.assertEqual((row["contact_id"], row["match"], row["flag"]), ("c-dlc", "exact", False))
 
 
 class NavTests(unittest.TestCase):

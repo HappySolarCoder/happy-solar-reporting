@@ -57,6 +57,7 @@ from metrics.momentum_pipeline_report import (
     carry_stage_since,
     is_retention,
     last_name_variants,
+    link_reliable,
     match_sales_to_report,
     parse_report,
 )
@@ -223,10 +224,14 @@ def retention_check(db, snap: dict[str, Any], *, stage_ids: tuple[Any, Any] | No
     for p in projects:
         m = matched.get(p.get("project_number"))
         if m:
+            tier = str(m.get("match") or "")
+            # Stored matched_rows are slim (no sale-side name/date): only an
+            # exact tier is reliable unless the row still carries them.
             links[p["project_number"]] = {
                 "contact_id": m["contact_id"],
-                "match": "sale:" + str(m.get("match") or ""),
-                "uncertain": m.get("match") in RETENTION_UNCERTAIN_TIERS,
+                "match": "sale:" + tier,
+                "uncertain": tier in RETENTION_UNCERTAIN_TIERS,
+                "reliable": link_reliable(tier, False, p, m.get("customer"), m.get("sold_date")),
             }
     rest = [p for p in projects if p.get("project_number") not in links]
     if rest:
@@ -246,10 +251,12 @@ def retention_check(db, snap: dict[str, Any], *, stage_ids: tuple[Any, Any] | No
             hit = best_contact_match(p, contacts.values())
             if hit:
                 cid, tier, ambiguous = hit
+                c = contacts.get(cid) or {}
                 links[p["project_number"]] = {
                     "contact_id": cid,
                     "match": tier + (" (ambiguous)" if ambiguous else ""),
                     "uncertain": ambiguous or tier in RETENTION_UNCERTAIN_TIERS,
+                    "reliable": link_reliable(tier, ambiguous, p, c.get("customer"), c.get("sold_date")),
                 }
     opps_by_contact: dict[str, list[dict[str, Any]]] = {}
     pipeline_ids: list[str] = []
@@ -260,8 +267,14 @@ def retention_check(db, snap: dict[str, Any], *, stage_ids: tuple[Any, Any] | No
         if d.get("pipelineId"):
             pipeline_ids.append(str(d["pipelineId"]))
     stage_names: dict[str, str] = {}
-    for s in _stream_in(db, PIPELINE_COLLECTION, "id", pipeline_ids, ("id", "stages")):
-        for stage in (s.to_dict() or {}).get("stages") or []:
+    wanted = set(pipeline_ids)
+    # Few docs; the id field may be missing, so stream and use id or snap.id
+    # (as appointment_outcomes.pipeline_name_lookup does). Read-only.
+    for s in (db.collection(PIPELINE_COLLECTION).stream() if wanted else []):
+        d = s.to_dict() or {}
+        if str(d.get("id") or getattr(s, "id", "") or "") not in wanted:
+            continue
+        for stage in d.get("stages") or []:
             if isinstance(stage, dict) and stage.get("id") and stage.get("name"):
                 stage_names.setdefault(str(stage["id"]), " ".join(str(stage["name"]).split()))
     return build_retention_check(

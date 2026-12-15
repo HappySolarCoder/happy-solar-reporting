@@ -14,6 +14,7 @@ report and the stored snapshot carry no phone, email or address.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import sys
@@ -34,6 +35,9 @@ from copilot.auth import (
 from copilot.bloom_frame import bloom_frame_script
 from dashboard_nav import dashboard_nav_css, render_dashboard_nav
 from metrics.momentum_pipeline_report import (
+    DESIGN_AGING_RED_AFTER_DAYS,
+    DESIGN_AGING_YELLOW_AFTER_DAYS,
+    DESIGN_COMPLETE_AGING_STAGE,
     JEFF_SA_BUSINESS_DAYS,
     MISSING_SALE_BUSINESS_DAYS,
     MISSING_SALE_LOOKBACK_DAYS,
@@ -102,6 +106,11 @@ PAGE = """<!doctype html>
     .oc-page .mp-grid > .panel { margin: 0; }
     .oc-page section.panel { margin-bottom: 18px; }
     .oc-page .mp-controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    body.oc-root .panel tbody tr.mp-age-yellow td { background: #f4c95d !important; color: #1f1700 !important; }
+    body.oc-root .panel tbody tr.mp-age-red td { background: #e5534b !important; color: #ffffff !important; }
+    body.oc-root .panel tbody tr.mp-flag td { background: rgba(229, 83, 75, .18) !important; }
+    .oc-page .mp-redflag { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #e5534b; color: #ffffff; font-weight: 700; font-size: 11px; }
+    .oc-page .mp-check { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #f4c95d; color: #1f1700; font-size: 11px; }
     .oc-page .mp-login { display: flex; gap: 8px; align-items: center; margin-bottom: 18px; }
     @media (max-width: 1000px) { .oc-page .mp-grid { grid-template-columns: 1fr; } }
   </style>
@@ -161,9 +170,15 @@ PAGE = """<!doctype html>
         </section>
         <div class="mp-grid">
           <section class="panel">
-            <div class="panel-head"><h2>Stips and blockers</h2></div>
-            <div class="panel-body tablewrap">
-              <table><thead><tr><th>Project</th><th>Customer</th><th>Rep</th><th>Stage</th><th>Active stips</th><th>Holding up</th><th>Ops stop</th><th class="mp-num">Days open</th></tr></thead><tbody id="stipBody"></tbody></table>
+            <div class="panel-head"><h2>Stips and blockers</h2><div class="meta">Stage "__AGING_STAGE__": yellow after __AGING_YELLOW__ days in stage, red after __AGING_RED__.</div></div>
+            <div class="panel-body">
+              <div class="mp-controls">
+                <label>Sort by stip type <select id="stipTypeSort" aria-label="Sort by stip type"><option value="">Report order</option></select></label>
+                <label>Sale date <select id="stipSaleSort" aria-label="Sort by sale date"><option value="">Default</option><option value="new">Newest first</option><option value="old">Oldest first</option></select></label>
+              </div>
+              <div class="tablewrap">
+                <table><thead><tr><th>Project</th><th>Customer</th><th>Rep</th><th>Sale date</th><th>Stage</th><th class="mp-num">Days in stage</th><th>Active stips</th><th>Holding up</th><th>Ops stop</th><th class="mp-num">Days open</th></tr></thead><tbody id="stipBody"></tbody></table>
+              </div>
             </div>
           </section>
           <section class="panel">
@@ -171,6 +186,12 @@ PAGE = """<!doctype html>
             <div class="panel-body" id="stipBars"></div>
           </section>
         </div>
+        <section class="panel">
+          <div class="panel-head"><h2>Retention vs GHL</h2><div class="meta" id="retentionMeta"></div></div>
+          <div class="panel-body tablewrap">
+            <table><thead><tr><th>Project</th><th>Customer</th><th>Sale date</th><th>GHL stage</th><th>Flag</th><th>Contact ID</th><th>Match</th></tr></thead><tbody id="retentionBody"></tbody></table>
+          </div>
+        </section>
         <div class="mp-grid">
           <section class="panel">
             <div class="panel-head"><h2>Milestones this week</h2><div class="meta" id="weekMeta"></div></div>
@@ -316,6 +337,62 @@ __BLOOM_FRAME__
           return [td(esc(r.project_number)), td(esc(r.customer)), td(esc(r.rep)), td(esc(dash(r.sale_date))), td(esc(r.ops_step)), td(esc(dash(r.sub_status)), "mp-wrap"), td(esc(dash(r.financing))), td(num(r.system_kw), "mp-num"), td(num(r.days_since_sale), "mp-num"), td(num(r.days_in_stage), "mp-num")];
         }, 10);
       }
+      function firstStip(r) { return String((r.active_stips || [])[0] || "").toLowerCase(); }
+      function hasStip(r, type) { return (r.active_stips || []).indexOf(type) !== -1 ? 1 : 0; }
+      function sortStips(rows, type, saleSort) {
+        const keyed = rows.map(function (r, i) { return { r: r, i: i }; });
+        keyed.sort(function (a, b) {
+          let c = 0;
+          if (type === "__az" || type === "__za") {
+            const fa = firstStip(a.r), fb = firstStip(b.r);
+            if (!fa && fb) c = 1; else if (fa && !fb) c = -1; else c = fa.localeCompare(fb) * (type === "__za" ? -1 : 1);
+          } else if (type) {
+            c = hasStip(b.r, type) - hasStip(a.r, type);
+          }
+          if (!c && saleSort) {
+            const sa = a.r.sale_date || "", sb = b.r.sale_date || "";
+            if (!sa && sb) c = 1; else if (sa && !sb) c = -1; else if (sa !== sb) c = (sa < sb ? -1 : 1) * (saleSort === "new" ? -1 : 1);
+          }
+          return c || a.i - b.i;
+        });
+        return keyed.map(function (k) { return k.r; });
+      }
+      function renderStips() {
+        const rows = sortStips(view.stips || [], document.getElementById("stipTypeSort").value, document.getElementById("stipSaleSort").value);
+        if (!rows.length) { document.getElementById("stipBody").innerHTML = '<tr><td colspan="10">None today.</td></tr>'; return; }
+        document.getElementById("stipBody").innerHTML = rows.map(function (r) {
+          const cls = r.aging === "red" ? "mp-age-red" : (r.aging === "yellow" ? "mp-age-yellow" : "");
+          const since = r.stage_since ? "In stage since " + r.stage_since + (r.stage_since_basis === "milestone" ? " (last milestone date)" : "") : "";
+          return '<tr' + (cls ? ' class="' + cls + '"' : "") + ">" + [
+            td(esc(r.project_number)), td(esc(r.customer)), td(esc(r.rep)), td(esc(dash(r.sale_date))), td(esc(r.ops_step || r.savajo_status)),
+            '<td class="mp-num" title="' + esc(since) + '">' + num(r.days_in_stage) + "</td>",
+            td(esc((r.active_stips || []).join("; ")), "mp-wrap"), td(esc(dash(r.operations_stips)), "mp-wrap"),
+            td(r.ops_stop ? '<span class="badge warn">Ops stop</span>' : "—"), td(num(r.days_open), "mp-num")
+          ].join("") + "</tr>";
+        }).join("");
+      }
+      function renderRetention(rc) {
+        const body = document.getElementById("retentionBody");
+        const meta = document.getElementById("retentionMeta");
+        if (!rc.available) {
+          meta.textContent = "Retention check not available for this report.";
+          body.innerHTML = '<tr><td colspan="7">Retention check not available for this report.</td></tr>';
+          return;
+        }
+        meta.textContent = (rc.flagged || 0) + " of " + (rc.total || 0) + " Retention projects are not Sale Cancelled in GHL (flagged red)." +
+          (rc.uncertain ? " " + rc.uncertain + " name matches need a check." : "") +
+          (rc.unconfirmed ? " " + rc.unconfirmed + " are kept red because the GHL match is not reliable." : "") + " Matched by name + sale date; verify the contact ID.";
+        const rows = rc.rows || [];
+        if (!rows.length) { body.innerHTML = '<tr><td colspan="7">No Retention projects on this report.</td></tr>'; return; }
+        body.innerHTML = rows.map(function (r) {
+          const stages = (r.ghl_stages || []).length > 1 ? " (" + (r.ghl_stages || []).join(", ") + ")" : "";
+          return '<tr' + (r.flag ? ' class="mp-flag"' : "") + ">" + [
+            td(esc(r.project_number)), td(esc(r.customer)), td(esc(dash(r.sale_date))), td(esc(r.ghl_stage) + esc(stages)),
+            td(r.flag ? '<span class="mp-redflag">' + (r.contact_id ? (r.unconfirmed ? "Unconfirmed match" : "Not cancelled") : "No GHL match") + "</span>" : "—"),
+            td(esc(dash(r.contact_id))), td(esc(dash(r.match)) + (r.uncertain ? ' <span class="mp-check">check</span>' : ""))
+          ].join("") + "</tr>";
+        }).join("");
+      }
       function render(data) {
         view = data;
         document.getElementById("mpLocked").hidden = true;
@@ -340,14 +417,19 @@ __BLOOM_FRAME__
         }, 6);
         const ms = data.missing_sales || {};
         document.getElementById("missingMeta").textContent = ms.error ? "Sales check unavailable for this report." :
-          "Momentum installer sales sold " + esc(ms.window_start) + " to " + esc(ms.window_end) + ", __MISSING_DAYS__+ business days old, with no name + sale date match. " + (ms.matched || 0) + " matched; " + ((ms.waiting || []).length) + " too new to flag.";
+          "Momentum installer sales sold " + esc(ms.window_start) + " to " + esc(ms.window_end) + ", __MISSING_DAYS__+ business days old, with no name + sale date match. " + (ms.matched || 0) + " matched; " + ((ms.waiting || []).length) + " too new to flag." + (ms.excluded ? " " + ms.excluded + " reviewed and hidden from this list." : "");
         document.getElementById("missingBody").innerHTML = rowsHtml(ms.missing || [], function (r) {
           return [td(esc(r.contact_id)), td(esc(r.customer)), td(esc(r.sold_date)), td(esc(r.salesperson)), td(num(r.business_days), "mp-num"), td(esc(dash(r.possible_project)))];
         }, 6);
-        document.getElementById("stipBody").innerHTML = rowsHtml(data.stips || [], function (r) {
-          return [td(esc(r.project_number)), td(esc(r.customer)), td(esc(r.rep)), td(esc(r.ops_step || r.savajo_status)), td(esc((r.active_stips || []).join("; ")), "mp-wrap"), td(esc(dash(r.operations_stips)), "mp-wrap"), td(r.ops_stop ? '<span class="badge warn">Ops stop</span>' : "—"), td(num(r.days_open), "mp-num")];
-        }, 8);
+        const typeSel = document.getElementById("stipTypeSort");
+        const keepType = typeSel.value;
+        typeSel.innerHTML = '<option value="">Report order</option><option value="__az">First stip A–Z</option><option value="__za">First stip Z–A</option>' +
+          (data.stip_types || []).map(function (t) { return '<option value="' + esc(t.type) + '">' + esc(t.type) + " (" + esc(t.count) + ")</option>"; }).join("");
+        typeSel.value = keepType;
+        if (typeSel.value !== keepType) typeSel.value = "";
+        renderStips();
         bars("stipBars", data.stip_types || [], "type", "count");
+        renderRetention(data.retention_check || {});
         document.getElementById("weekMeta").textContent = data.report_week || "";
         document.getElementById("milestoneBody").innerHTML = rowsHtml(data.milestones || [], function (r) {
           return [td(esc(r.milestone)), td(num(r.current), "mp-num"), td(num(r.prior), "mp-num"), td(num(r.change), "mp-num")];
@@ -372,6 +454,8 @@ __BLOOM_FRAME__
       }
       document.getElementById("projectSearch").addEventListener("input", renderProjects);
       document.getElementById("sectionFilter").addEventListener("change", renderProjects);
+      document.getElementById("stipTypeSort").addEventListener("change", function () { if (view) renderStips(); });
+      document.getElementById("stipSaleSort").addEventListener("change", function () { if (view) renderStips(); });
       document.getElementById("mpLogin").addEventListener("submit", function (event) {
         event.preventDefault();
         authHeader = "Basic " + btoa("admin:" + document.getElementById("mpPassword").value);
@@ -415,6 +499,9 @@ def render_momentum_pipeline_html() -> str:
         .replace("__BLOOM_FRAME__", bloom_frame_script(indent="      "))
         .replace("__JEFF__", str(JEFF_SA_BUSINESS_DAYS))
         .replace("__MISSING_DAYS__", str(MISSING_SALE_BUSINESS_DAYS))
+        .replace("__AGING_STAGE__", html.escape(DESIGN_COMPLETE_AGING_STAGE))
+        .replace("__AGING_YELLOW__", str(DESIGN_AGING_YELLOW_AFTER_DAYS))
+        .replace("__AGING_RED__", str(DESIGN_AGING_RED_AFTER_DAYS))
         .replace("__DRY_CHECKED__", dry_checked)
     )
 
@@ -429,6 +516,9 @@ def json_view(snapshot: dict | None, identity) -> dict:
         "sa_photo_business_days": JEFF_SA_BUSINESS_DAYS,
         "missing_sale_business_days": MISSING_SALE_BUSINESS_DAYS,
         "missing_sale_lookback_days": MISSING_SALE_LOOKBACK_DAYS,
+        "design_aging_stage": DESIGN_COMPLETE_AGING_STAGE,
+        "design_aging_yellow_after_days": DESIGN_AGING_YELLOW_AFTER_DAYS,
+        "design_aging_red_after_days": DESIGN_AGING_RED_AFTER_DAYS,
     }
     return body
 

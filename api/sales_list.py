@@ -354,8 +354,16 @@ function syncPageUrl() {
   var next = '/api/sales_list' + (query() ? '?' + query() : '');
   window.history.replaceState({}, '', next);
 }
-function viewQuery() {
+// oc_raw=1 keeps the shared Data Center date filter (hsOpsFilters / page URL start+end)
+// out of Sales List requests: this page has its own Timeframe/Month controls, and an
+// injected start/end would otherwise bound "All time". Guarded by tests/test_sales_list_shared_filter.py.
+function metricsQuery() {
   var params = new URLSearchParams(query());
+  params.set('oc_raw', '1');
+  return params.toString();
+}
+function viewQuery() {
+  var params = new URLSearchParams(metricsQuery());
   if (searchQuery) params.set('q', searchQuery);
   params.set('order', sortDesc ? 'desc' : 'asc');
   return params.toString();
@@ -623,16 +631,51 @@ function renderWelcomeHistory(calls) {
   });
   el.innerHTML = html;
 }
+// Mirrors welcome_call_local_date in api/metrics/sales_list.py: date-only loggedAt is
+// used as-is, ISO timestamps become the America/New_York calendar date, '' if unknown.
+function welcomeCallDate(loggedAt) {
+  var text = String(loggedAt == null ? '' : loggedAt).trim();
+  if (!text) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  if (/T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text)) text += 'Z';
+  var ms = Date.parse(text);
+  if (isNaN(ms)) return '';
+  try {
+    var parts = {};
+    new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date(ms))
+      .forEach(function(p) { parts[p.type] = p.value; });
+    return parts.year + '-' + parts.month + '-' + parts.day;
+  } catch (_err) {
+    return '';
+  }
+}
+// Mirrors current_welcome_call: the latest call (stored order) logged on or after the
+// row's current Sold Date sets the status; calls from before a re-sale are history only.
+// Unknown loggedAt still counts. No usable Sold Date -> plain latest call.
+function currentWelcomeCall(calls, soldDate) {
+  calls = calls || [];
+  var sold = String(soldDate == null ? '' : soldDate).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(sold)) return calls.length ? calls[calls.length - 1] : null;
+  for (var i = calls.length - 1; i >= 0; i--) {
+    var call = calls[i];
+    if (!call) continue;
+    var logged = welcomeCallDate(call.loggedAt);
+    if (!logged || logged >= sold) return call;
+  }
+  return null;
+}
 function applyWelcome(contactId, data) {
   var calls = data.welcomeCalls || [];
-  var latest = data.latest || null;
+  if (!calls.length && data.latest) calls = [data.latest];
   allRows.forEach(function(row) {
     if (String(row.contactId || '') !== String(contactId)) return;
+    var current = currentWelcomeCall(calls, row.submissionDate) || {};
     row.welcomeCalls = calls;
-    row.welcomeCallOutcome = latest ? (latest.outcome || '') : (calls.length ? (calls[calls.length - 1].outcome || '') : '');
-    row.welcomeCallRisk = latest ? (latest.risk || '') : (calls.length ? (calls[calls.length - 1].risk || '') : '');
-    row.welcomeCallAt = latest ? (latest.loggedAt || '') : (calls.length ? (calls[calls.length - 1].loggedAt || '') : '');
-    row.welcomeCallBy = latest ? (latest.loggedBy || '') : (calls.length ? (calls[calls.length - 1].loggedBy || '') : '');
+    row.welcomeCallOutcome = current.outcome || '';
+    row.welcomeCallRisk = current.risk || '';
+    row.welcomeCallAt = current.loggedAt || '';
+    row.welcomeCallBy = current.loggedBy || '';
   });
   renderVisible();
 }
@@ -710,7 +753,7 @@ async function saveWelcome() {
 async function load() {
   try {
   document.getElementById('jsonLink').href = '/api/metrics/sales_list?' + viewQuery();
-  var res = await fetch('/api/metrics/sales_list?' + query());
+  var res = await fetch('/api/metrics/sales_list?' + metricsQuery());
   if (!res) return;
   var data = await res.json();
   if (!res.ok) {

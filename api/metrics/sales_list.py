@@ -581,9 +581,75 @@ def latest_welcome_call(calls: Any) -> dict[str, str] | None:
     return latest if isinstance(latest, dict) else None
 
 
-def apply_welcome_call_fields(row: dict[str, Any], calls: Any) -> None:
+def _iso_date(value: Any) -> str:
+    """'YYYY-MM-DD' if value is exactly a valid calendar date string, else ''."""
+    text = compact_text(value)
+    if len(text) != 10:
+        return ""
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def welcome_call_local_date(logged_at: Any, tz: str = DEFAULT_TZ) -> str:
+    """Calendar date a welcome call was logged, for comparing with the Sold Date.
+
+    Date-only 'YYYY-MM-DD' (backfill entries) is used as-is. ISO timestamps are
+    converted to the America/New_York calendar date (naive timestamps are UTC,
+    matching append_welcome_call). Missing or unparseable values return ''.
+    """
+    text = compact_text(logged_at)
+    if not text:
+        return ""
+    date_only = _iso_date(text)
+    if date_only:
+        return date_only
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return ""
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo("UTC"))
+    return parsed.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d")
+
+
+def current_welcome_call(calls: Any, sold_date: Any = None) -> dict[str, str] | None:
+    """Welcome call that sets the row status for the current sale.
+
+    The latest entry (stored order) whose logged date is on or after the row's
+    current Sold Date. Calls clearly logged before the Sold Date belong to an
+    earlier sale and are ignored, so a re-sold contact starts at "Needs call".
+    Entries with a missing/unparseable loggedAt still count (we cannot show they
+    predate the sale, so we do not hide a possibly real completion). With no
+    usable Sold Date the plain latest entry is used (previous behavior).
+    """
+    stored = calls if isinstance(calls, list) else stored_welcome_calls(calls)
+    sold = _iso_date(sold_date)
+    if not sold:
+        return latest_welcome_call(stored)
+    for call in reversed(stored):
+        if not isinstance(call, dict):
+            continue
+        logged = welcome_call_local_date(call.get("loggedAt"))
+        if not logged or logged >= sold:
+            return call
+    return None
+
+
+_SOLD_DATE_FROM_ROW = object()
+
+
+def apply_welcome_call_fields(
+    row: dict[str, Any],
+    calls: Any,
+    sold_date: Any = _SOLD_DATE_FROM_ROW,
+) -> None:
+    """Set the row's welcome-call status; row["welcomeCalls"] keeps full history."""
+    if sold_date is _SOLD_DATE_FROM_ROW:
+        sold_date = row.get("submissionDate")
     stored = stored_welcome_calls(calls)
-    latest = latest_welcome_call(stored) or {}
+    latest = current_welcome_call(stored, sold_date) or {}
     row["welcomeCalls"] = stored
     row["welcomeCallOutcome"] = latest.get("outcome", "")
     row["welcomeCallRisk"] = latest.get("risk", "")
@@ -990,7 +1056,9 @@ def compute_sales_list(
                 ),
                 "dashboardNote": f"firestore {NOTES_COLLECTION}/{{contactId}}.note (dashboard only; never GHL)",
                 "welcomeCall": (
-                    f"latest firestore {NOTES_COLLECTION}/{{contactId}}.welcomeCalls entry; "
+                    f"latest firestore {NOTES_COLLECTION}/{{contactId}}.welcomeCalls entry "
+                    "logged on or after the current submissionDate (America/New_York date); "
+                    "earlier calls are history only, so a re-sold row shows Needs call. "
                     "outcome and cancel sentiment. History is welcomeCalls, oldest first"
                 ),
                 "email": (

@@ -58,7 +58,7 @@ def link_hints(db, projects):
     from metrics.empower_ids import EMPOWER_PIPELINE_ID, GHL_STAGE_EVENTS, LINKS_COLLECTION, GHL_STAGE_NAME
     ids = {str(p['id']) for p in projects if p.get('id') and not p.get('hidden')
            and str(p.get('status')).strip().lower() == 'open'
-           and str(p.get('program')).strip().lower() == 'empower+'}
+           and str(p.get('program') or '').strip().lower() in ('', 'empower+')}
     events = {}
     for item in db.collection(GHL_STAGE_EVENTS).where('ended_at', '==', None).stream():
         ev = item.to_dict()
@@ -73,6 +73,9 @@ def link_hints(db, projects):
                 and row.get('pipeline_id') == EMPOWER_PIPELINE_ID and not row.get('other_pipeline')
                 and isinstance(opp, str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', opp)):
             by_id[eid] = row
+    # Legacy NYHEP exports can omit program. Only the verified pipeline establishes scope.
+    print("Homebase observations eligible=%d eventGroups=%d linked=%d verified=%d" %
+          (len(ids), len(events), sum(counts.values()), len(by_id)), file=sys.stderr)
     nonce = secrets.token_hex(16)
     secret = os.environ['NYHEP_PM_READ_TOKEN'].encode()
     result, versions = {}, []
@@ -98,6 +101,7 @@ def link_hints(db, projects):
                 message = '|'.join(('hb-link-v1', nonce, field, hashed))
                 data[field] = hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
         result[eid.upper()] = data
+    print("Homebase matched observations=%d" % len(result), file=sys.stderr)
     return dict(nonce=nonce, links=result, revision=hashlib.sha256(json.dumps(versions).encode()).hexdigest()[:20])
 
 

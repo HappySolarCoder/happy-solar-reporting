@@ -48,6 +48,59 @@ def snapshot(db, key):
     return result
 
 
+
+def link_hints(db, projects):
+    """Join verified open opportunity evidence only. Never expose contact fields or stored hashes."""
+    import hashlib
+    import secrets
+    from collections import Counter
+    from datetime import datetime, timezone
+    from metrics.empower_ids import EMPOWER_PIPELINE_ID, GHL_STAGE_EVENTS, LINKS_COLLECTION, GHL_STAGE_NAME
+    ids = {str(p['id']) for p in projects if p.get('id') and not p.get('hidden')
+           and str(p.get('status')).strip().lower() == 'open'
+           and str(p.get('program')).strip().lower() == 'empower+'}
+    events = {}
+    for item in db.collection(GHL_STAGE_EVENTS).where('ended_at', '==', None).stream():
+        ev = item.to_dict()
+        events.setdefault(ev.get('opp_id'), []).append(ev)
+    by_id = {}
+    counts = Counter()
+    for item in db.collection(LINKS_COLLECTION).where('status', '==', 'linked').stream():
+        row = item.to_dict()
+        eid, opp = row.get('enrollment_id'), row.get('opp_id')
+        counts[opp] += 1
+        if (eid in ids and item.id == eid and row.get('confidence') in ('confirmed', 'exact')
+                and row.get('pipeline_id') == EMPOWER_PIPELINE_ID and not row.get('other_pipeline')
+                and isinstance(opp, str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', opp)):
+            by_id[eid] = row
+    nonce = secrets.token_hex(16)
+    secret = os.environ['NYHEP_PM_READ_TOKEN'].encode()
+    result, versions = {}, []
+    for eid, row in sorted(by_id.items()):
+        opp = row['opp_id']
+        if counts[opp] != 1 or len(events.get(opp, ())) != 1:
+            continue
+        ev = events[opp][0]
+        if ev.get('status') != 'open' or ev.get('enrollment_id') != eid:
+            continue
+        stage = GHL_STAGE_NAME.get(ev.get('stage_id'))
+        try:
+            stamp = datetime.fromisoformat(str(ev.get('last_seen_at')).replace('Z', '+00:00'))
+            if not stamp.tzinfo or not stage:
+                continue
+        except ValueError:
+            continue
+        data = dict(opp=opp, stage=stage, at=stamp.astimezone(timezone.utc).isoformat())
+        versions.append([eid, opp, stage, data['at'], str(row.get('updated_at'))])
+        for field in ('email', 'phone'):
+            hashed = row.get(field + '_sha256')
+            if isinstance(hashed, str) and re.fullmatch('[a-f0-9]{64}', hashed):
+                message = '|'.join(('hb-link-v1', nonce, field, hashed))
+                data[field] = hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
+        result[eid.upper()] = data
+    return dict(nonce=nonce, links=result, revision=hashlib.sha256(json.dumps(versions).encode()).hexdigest()[:20])
+
+
 class handler(BaseHTTPRequestHandler):
     def reply(self, status, data):
         raw = json.dumps(data, default=str).encode()
@@ -67,11 +120,18 @@ class handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "invalid_snapshot"})
         try:
             from empower_portal_ingest import get_db
-            data = snapshot(get_db(), key)
+            db = get_db()
+            data = snapshot(db, key)
         except Exception:
             return self.reply(503, {"error": "source_unavailable"})
         if data is None:
             return self.reply(404, {"error": "no_snapshot"})
+        if key == "latest" and self.headers.get("X-Homebase-Link") == "v1":
+            try:
+                data["linkHints"] = link_hints(db, data["projects"])
+            except Exception:
+                # A missing enrichment cannot block a reporting snapshot or authorize a link.
+                print("Homebase link hints unavailable", file=sys.stderr)
         return self.reply(200, data)
 
     def do_POST(self):

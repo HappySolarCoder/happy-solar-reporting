@@ -110,6 +110,95 @@ def link_hints(db, projects):
 APPLICATION_FIELD = "9d5EctdbDRPqbrPS7qTh"
 INTAKE_START = "2026-12-19T06:47:00+00:00"
 
+AUDIT_CALENDAR = "EwcmFFiP7uwrSMCcWswr"
+
+
+def audit_events():
+    """One read from Audit (Steven). Sales and portal-submission calendars are separate."""
+    from datetime import datetime, timedelta, timezone
+    from http.client import HTTPSConnection
+    from urllib.parse import urlencode
+    from metrics.empower_ids import GHL_LOCATION_ID_DEFAULT
+    token = os.getenv("GHL_API_KEY", "").strip()
+    if not token:
+        raise ValueError("missing integration")
+    now = datetime.now(timezone.utc)
+    query = urlencode(dict(locationId=GHL_LOCATION_ID_DEFAULT, calendarId=AUDIT_CALENDAR,
+                           startTime=int((now-timedelta(days=60)).timestamp()*1000),
+                           endTime=int((now+timedelta(days=180)).timestamp()*1000)))
+    client = HTTPSConnection("services.leadconnectorhq.com", timeout=7)
+    try:
+        client.request("GET", "/calendars/events?" + query, headers={
+            "Authorization": "Bearer " + token, "Version": "2021-04-15", "Accept": "application/json"})
+        resp = client.getresponse()
+        if resp.status != 200:
+            print("Homebase calendar HTTP %d" % resp.status, file=sys.stderr)
+            raise ValueError("calendar unavailable")
+        data = json.loads(resp.read(4000000))
+        if not isinstance(data.get("events"), list) or data.get("nextPage") or data.get("hasMore"):
+            raise ValueError("incomplete calendar")
+        return data["events"]
+    finally:
+        client.close()
+
+
+def attach_audits(out, contacts_by_opp, events, now):
+    from collections import defaultdict, Counter
+    from datetime import datetime, timezone
+    from metrics.empower_ids import GHL_LOCATION_ID_DEFAULT
+    indexed = defaultdict(list)
+    for event in events:
+        if event.get("calendarId") != AUDIT_CALENDAR or event.get("locationId", GHL_LOCATION_ID_DEFAULT) != GHL_LOCATION_ID_DEFAULT:
+            continue
+        cid = event.get("contactId")
+        if not cid:
+            continue
+        state = re.sub(r"[^a-z]", "", str(event.get("appointmentStatus") or event.get("status") or "").lower())
+        if event.get("deleted") in (True,"true") or event.get("isDeleted") in (True,"true") or event.get("deletedAt"):
+            state = "deleted"
+        state = {"confirmed":"confirmed","new":"booked","booked":"booked","unconfirmed":"booked",
+                 "cancelled":"cancelled","canceled":"cancelled","invalid":"cancelled","deleted":"cancelled",
+                 "noshow":"missed","showed":"showed","completed":"showed"}.get(state,"review")
+        try:
+            start = datetime.fromisoformat(str(event.get("startTime")).replace("Z","+00:00"))
+            if not start.tzinfo:
+                raise ValueError()
+            start = start.astimezone(timezone.utc)
+            end = datetime.fromisoformat(str(event.get("endTime") or start.isoformat()).replace("Z","+00:00"))
+            if not end.tzinfo or end < start:
+                raise ValueError()
+        except (ValueError, TypeError):
+            indexed[cid].append(("", "review", "", ""))
+            continue
+        if state in ("confirmed","booked") and end <= now:
+            state = "past"
+        indexed[cid].append((start.isoformat(), state, event.get("opportunityId") or event.get("oppId") or "", end.astimezone(timezone.utc).isoformat()))
+    for row in out:
+        if row["state"] != "open":
+            continue
+        eligible = []
+        ambiguous = False
+        for start, state, explicit, end in indexed.get(contacts_by_opp[row["opp"]], []):
+            if explicit and explicit != row["opp"]:
+                continue
+            if not explicit and row["multiple"] or not start:
+                ambiguous = True
+                continue
+            if not explicit and row["created"] and start < row["created"]:
+                continue
+            eligible.append((start,state,end))
+        upcoming = [x for x in eligible if x[1] in ("confirmed","booked","review")]
+        if ambiguous or len(upcoming)>1:
+            row["booking"] = {"status":"review"}
+        elif eligible:
+            start,state,end = max(upcoming or eligible)
+            row["booking"] = dict(status=state,start=start,end=end)
+        else:
+            row["booking"] = {"status":"none"}
+    counts = Counter(r["booking"]["status"] for r in out if "booking" in r)
+    print("Homebase calendar events=%d contacts=%d matches=%s" % (len(events),len(indexed),dict(counts)),file=sys.stderr)
+
+
 def intake_feed(db):
     from collections import Counter
     from datetime import datetime, timezone
@@ -167,6 +256,12 @@ def intake_feed(db):
                         state=state, multiple=multiple, application=status, updated=updated))
     print("Homebase intake opportunities=%d contacts=%d eligible=%d new=%d formValues=%d" %
           (len(rows), len(contacts), len(out), sum(x['fresh'] for x in out), sum(bool(x['application']) for x in out)), file=sys.stderr)
+    try:
+        attach_audits(out, {opp:cid for opp,cid,_ in rows}, audit_events(), datetime.now(timezone.utc))
+    except Exception as exc:
+        print("Homebase calendar unavailable", type(exc).__name__, file=sys.stderr)
+        for obj in out:
+            obj["booking"] = {"status":"unavailable"}
     return sorted(out, key=lambda x: x['opp'])
 
 

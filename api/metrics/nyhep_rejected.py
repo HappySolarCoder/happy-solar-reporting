@@ -195,6 +195,12 @@ def build_rejected_view(
     """Rows for the Rejected table. No phone, email or address is copied."""
     source = payload if isinstance(payload, dict) else {}
     projects = [row for row in source.get("projects") or [] if isinstance(row, dict)]
+    # Older snapshots mixed hidden rows into projects. A visible return wins on overlap.
+    present = {_text(row.get("id")) for row in projects}
+    for row in source.get("hiddenProjects") or []:
+        if isinstance(row, dict) and _text(row.get("id")) not in present:
+            projects.append(dict(row, hidden=True))
+            present.add(_text(row.get("id")))
     snapshot = _text(source.get("snapshot"))
     merged = update_registry(registry, projects, snapshot)
     by_id = {_text(row.get("id")): row for row in projects}

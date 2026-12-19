@@ -491,6 +491,8 @@ def run_shadow_sync(
     client: Callable[[str, str, dict | None], dict] | None = None,
     db=None,
     as_of=None,
+    log_tier_changes: bool = True,
+    allow_lookups: bool = True,
 ) -> dict[str, Any]:
     """Plan or apply field puts, forward stage moves, stage events, and links.
 
@@ -507,7 +509,7 @@ def run_shadow_sync(
         for row in existing_links.values():
             if isinstance(row, dict):
                 link_rows.append(row)
-    changed_links = sync_links(projects, matches, opps, contacts, existing_links, now=now_iso)
+    changed_links = sync_links(projects, matches, opps, contacts, existing_links, now=now_iso, allow_lookups=allow_lookups)
     merged_links = { _text(row.get("enrollment_id")): row for row in link_rows if _text(row.get("enrollment_id")) }
     for _doc_id, body in changed_links:
         if body.get("enrollment_id"):
@@ -605,7 +607,7 @@ def run_shadow_sync(
         tier_change = _tier_change(current_fields, body)
         if tier_change:
             put["tierChange"] = tier_change
-            if dry_run:
+            if dry_run and log_tier_changes:
                 _log_tier_change(put["oppId"], put["enrollmentId"], tier_change)
         puts.append(put)
 

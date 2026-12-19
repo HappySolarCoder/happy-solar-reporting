@@ -706,6 +706,7 @@ def sync_links(
     existing: dict[str, dict] | None = None,
     *,
     now: str = "",
+    allow_lookups: bool = True,
 ) -> list[tuple[str, dict]]:
     """Return enrollment docs that changed. Does not write by itself."""
     existing = existing or {}
@@ -725,7 +726,7 @@ def sync_links(
             contacts,
             prior,
             now=now,
-            opener=readonly_opener_from_env(),
+            opener=readonly_opener_from_env() if allow_lookups else None,
         )
         if _same_link(prior, body):
             continue

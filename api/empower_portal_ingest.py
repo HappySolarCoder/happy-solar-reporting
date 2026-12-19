@@ -395,6 +395,19 @@ class handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             write_json(self, 400, {"ok": False, "error": "invalid_body"})
             return
+        # Isolated Track A. No CRM, audit or contact side effects on this branch.
+        if os.getenv("NYHEP_PHASE1_REPORTING", "").strip().lower() in ("1", "true"):
+            import nyhep_phase1 as contract
+            try:
+                identity = contract.check(payload, self.headers)
+                result = contract.submit(get_db(),payload,identity,sys.modules[__name__])
+            except contract.Guard as err:
+                return write_json(self, err.status, {"ok": False, "error": err.code})
+            except Exception:
+                return write_json(self, 503, {"ok": False, "error": "commit_unavailable"})
+            return write_json(self, 200, result)
+        if "payloadSha256" in payload or "completeExport" in payload:
+            return write_json(self,409,{"ok":False,"error":"phase1_disabled"})
         if _forbidden(payload):
             write_json(self, 400, {"ok": False, "error": "forbidden_fields"})
             return

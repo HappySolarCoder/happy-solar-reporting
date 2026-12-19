@@ -51,6 +51,10 @@
   ],
   "crons": [
     {
+      "path": "/api/empower_post_commit_sync",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/warm_cache",
       "schedule": "0 * * * *"
     },

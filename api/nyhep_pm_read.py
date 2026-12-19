@@ -42,6 +42,13 @@ def snapshot(db, key):
     result["projects"] = [{k: row[k] for k in FIELDS if k in row and
         isinstance(row[k], (str, int, float, bool, type(None)))} for row in
         record.get("projects", []) if isinstance(row, dict)]
+    if record.get("completeExport") is True and record.get("payloadSha256"):
+        from nyhep_phase1 import counts, clean
+        result.update(completeExport=True, payloadSha256=record["payloadSha256"],
+                      capturedAtUtc=record["capturedAtUtc"])
+        result["projects"]=[clean(row,False) for row in record["projects"]]
+        result["hiddenProjects"]=[clean(row,True) for row in record.get("hiddenProjects",[])]
+        result["validationSummary"],result["reconciliation"]=counts(result["projects"],result["hiddenProjects"])
     if key == "latest":
         result["history"] = [{k: h.get(k) for k in ("snapshot", "checkedAt", "total")}
                              for h in record.get("history", []) if isinstance(h, dict)]

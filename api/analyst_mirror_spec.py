@@ -1001,10 +1001,12 @@ COLLECTIONS: dict[str, dict[str, Any]] = {
     "empower_links": _spec(CLASS_SAFE, watermark=("updated_at", ISO)),
     "nyhep_empower_stage_events": _spec(CLASS_MIRROR, drop=("customer",)),
     "nyhep_empower_portal": _spec(CLASS_BLOCK),
+    "nyhep_empower_portal_raw": _spec(CLASS_BLOCK),
+    "nyhep_empower_post_commit": _spec(CLASS_BLOCK),
     "nyhep_empower_portal_snapshots": _spec(
         CLASS_MIRROR,
         keep=("total", "open", "closed", "cancelled", "checkedAt", "updatedAt"),
-        drop=("projects", "changes", "snapshot"),
+        drop=("projects", "hiddenProjects", "changes", "snapshot"),
     ),
     "enerflo_project_sync_v1": _spec(
         CLASS_MIRROR,

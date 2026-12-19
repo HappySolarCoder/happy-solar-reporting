@@ -199,7 +199,41 @@ def attach_audits(out, contacts_by_opp, events, now):
     print("Homebase calendar events=%d contacts=%d matches=%s" % (len(events),len(indexed),dict(counts)),file=sys.stderr)
 
 
-def intake_feed(db):
+def contact_profile(contact, cid):
+    """Private Homebase projection. No raw custom fields, notes or other phones."""
+    import hashlib
+    def field(*keys, limit=160):
+        for key in keys:
+            raw = contact.get(key)
+            if not isinstance(raw, (str, int)) or isinstance(raw, bool):
+                continue
+            val = " ".join(str(raw).split())
+            if val.lower() not in {"", "none", "null", "n/a", "undefined", "unknown", "-"} and len(val) <= limit:
+                return val
+        return ""
+    street = field("address1", "streetAddress", "address", "line1")
+    unit = field("address2", "line2", limit=50)
+    city = field("city", limit=85)
+    state = field("state", limit=40)
+    postal = field("postalCode", "zipCode", "zip", limit=20)
+    address = street
+    if street:
+        for part in [unit, city, state, postal]:
+            if part and not re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", address, re.I):
+                address += (" " if part == postal else ", ") + part
+    phone = field("phone", "phoneNumber", limit=35)
+    digits = re.sub(r"\D", "", phone)
+    if not re.fullmatch(r"1?\d{10}", digits):
+        phone = ""
+    email = field("email", "emailAddress", limit=254)
+    if not re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", email):
+        email = ""
+    name = " ".join(filter(None, [field("firstName"), field("lastName")])) or field("name")
+    return dict(name=name[:200], address=address, phone=phone, email=email,
+                ref=hashlib.sha256(cid.encode()).hexdigest()[:24])
+
+
+def intake_feed(db, include_profile=False):
     from collections import Counter
     from datetime import datetime, timezone
     from metrics.empower_ids import EMPOWER_PIPELINE_ID, GHL_STAGE_NAME
@@ -225,9 +259,13 @@ def intake_feed(db):
     counts = Counter(cid for _, cid, _ in rows)
     ids = sorted(counts)
     contacts = {}
+    paths = ["id", "firstName", "lastName", "name", "customFields", "dateUpdated", "updatedAt"]
+    if include_profile:
+        paths.extend(["address1", "streetAddress", "address", "line1", "address2", "line2", "city",
+                      "state", "postalCode", "zipCode", "zip", "phone", "phoneNumber", "email", "emailAddress"])
     for i in range(0, len(ids), 100):
         refs = [db.collection("ghl_contacts_v2").document(cid) for cid in ids[i:i+100]]
-        for doc in db.get_all(refs, field_paths=["id", "firstName", "lastName", "name", "customFields", "dateUpdated", "updatedAt"]):
+        for doc in db.get_all(refs, field_paths=paths):
             if doc.exists:
                 c = doc.to_dict()
                 if not c.get("id") or c["id"] == doc.id:
@@ -254,6 +292,13 @@ def intake_feed(db):
         out.append(dict(opp=opp, name=name[:200] if fresh else "", created=created, fresh=fresh,
                         enrollment=enrollment_id_on_opp(o).upper(), stage=GHL_STAGE_NAME.get(o.get("pipelineStageId"), ""),
                         state=state, multiple=multiple, application=status, updated=updated))
+        if include_profile and state == "open":
+            out[-1]["profile"] = contact_profile(contact, cid)
+    if include_profile:
+        profiles = [r["profile"] for r in out if "profile" in r]
+        print("Homebase Firestore contacts=%d address=%d phone=%d email=%d enrollment=%d" %
+              (len(profiles), *(sum(bool(p[k]) for p in profiles) for k in ("address","phone","email")),
+               sum(bool(r["enrollment"]) for r in out)),file=sys.stderr)
     print("Homebase intake opportunities=%d contacts=%d eligible=%d new=%d formValues=%d" %
           (len(rows), len(contacts), len(out), sum(x['fresh'] for x in out), sum(bool(x['application']) for x in out)), file=sys.stderr)
     try:
@@ -298,7 +343,7 @@ class handler(BaseHTTPRequestHandler):
                 print("Homebase link hints unavailable", file=sys.stderr)
         if key == "latest" and self.headers.get("X-Homebase-Intake") == "v1":
             try:
-                data["intakeFeed"] = intake_feed(db)
+                data["intakeFeed"] = intake_feed(db, self.headers.get("X-Homebase-Contacts") == "v1")
             except Exception as exc:
                 print("Homebase intake unavailable", type(exc).__name__, file=sys.stderr)
         return self.reply(200, data)

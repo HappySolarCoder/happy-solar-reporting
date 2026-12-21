@@ -52,12 +52,10 @@ MISSING_SALES_DASHBOARD_EXCLUSIONS: dict[str, str] = {
     "PGCOFDEvD2hsfFe0yxbZ": "Afton Brousse: not a sale; marked 12/4, later deleted from GHL",
 }
 
-# "Stips and blockers" aging colors (Jeff 2026-12-14). OPEN QUESTION: the
-# report has no stage named "Design Complete" ("Design Complete" is a date
-# column; the nearest stage is "Design Not Complete"). This literal match
-# colors nothing until Jeff/Charles confirm the intended stage. Do not switch
-# it to "Design Not Complete" without that confirmation.
-DESIGN_COMPLETE_AGING_STAGE = "Design Complete"
+# "Stips and blockers" aging colors (Jeff 2026-12-14). Keyed off the project's
+# "Design Complete" date column (design_complete), not a stage name: calendar
+# days from that date to the report date, whatever the current ops step.
+DESIGN_AGING_COLUMN = "Design Complete"
 # "Past 7 days" = more than 7 (>= 8) yellow; "past 21 days" = more than 21
 # (>= 22) red. Exactly 7 stays uncolored, exactly 21 stays yellow.
 DESIGN_AGING_YELLOW_AFTER_DAYS = 7
@@ -1105,16 +1103,31 @@ def build_retention_check(
 
 # ------------------------------------------------------------- the view
 
-def design_complete_aging(stage: Any, days_in_stage: int | None) -> str:
-    """"yellow" / "red" / "" for a stip row. Literal stage match, see
-    DESIGN_COMPLETE_AGING_STAGE."""
-    if _text(stage).lower() != DESIGN_COMPLETE_AGING_STAGE.strip().lower():
+def days_since_design_complete(design_complete: Any, report_date: Any) -> int | None:
+    """Calendar days from the Design Complete date to the report date.
+
+    None when either date is blank or unparseable. Never raises: a bad cell
+    must not break the page. A future date gives a negative number."""
+    start = _day(design_complete)
+    end = _day(report_date)
+    if not start or not end:
+        return None
+    try:
+        return (date.fromisoformat(end) - date.fromisoformat(start)).days
+    except ValueError:
+        return None
+
+
+def design_complete_aging(days_since: int | None) -> str:
+    """"yellow" / "red" / "" for a stip row from days_since_design_complete.
+
+    More than 21 days red, more than 7 yellow; None or <= 7 (including
+    a future date) uncolored. Independent of the project's ops step."""
+    if days_since is None:
         return ""
-    if days_in_stage is None:
-        return ""
-    if days_in_stage > DESIGN_AGING_RED_AFTER_DAYS:
+    if days_since > DESIGN_AGING_RED_AFTER_DAYS:
         return "red"
-    if days_in_stage > DESIGN_AGING_YELLOW_AFTER_DAYS:
+    if days_since > DESIGN_AGING_YELLOW_AFTER_DAYS:
         return "yellow"
     return ""
 
@@ -1209,6 +1222,8 @@ def build_view(snapshot: dict[str, Any]) -> dict[str, Any]:
     for s in snapshot.get("stips") or []:
         proj = by_number.get(s.get("project_number")) or {}
         in_stage = _days(proj.get("stage_since"), report_date)
+        design_complete = proj.get("design_complete") or None
+        since_design = days_since_design_complete(design_complete, report_date)
         stips.append({
             **s,
             "sale_date": s.get("sale_date") or proj.get("sale_date"),
@@ -1216,7 +1231,9 @@ def build_view(snapshot: dict[str, Any]) -> dict[str, Any]:
             "stage_since": proj.get("stage_since"),
             "stage_since_basis": proj.get("stage_since_basis", ""),
             "days_in_stage": in_stage,
-            "aging": design_complete_aging(s.get("ops_step") or proj.get("ops_step"), in_stage),
+            "design_complete": design_complete,
+            "days_since_design_complete": since_design,
+            "aging": design_complete_aging(since_design),
         })
     overdue = sa_photo_overdue(projects, report_date)
     stip_types: dict[str, int] = {}

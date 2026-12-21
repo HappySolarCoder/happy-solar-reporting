@@ -35,9 +35,9 @@ from copilot.auth import (
 from copilot.bloom_frame import bloom_frame_script
 from dashboard_nav import dashboard_nav_css, render_dashboard_nav
 from metrics.momentum_pipeline_report import (
+    DESIGN_AGING_COLUMN,
     DESIGN_AGING_RED_AFTER_DAYS,
     DESIGN_AGING_YELLOW_AFTER_DAYS,
-    DESIGN_COMPLETE_AGING_STAGE,
     JEFF_SA_BUSINESS_DAYS,
     MISSING_SALE_BUSINESS_DAYS,
     MISSING_SALE_LOOKBACK_DAYS,
@@ -170,7 +170,7 @@ PAGE = """<!doctype html>
         </section>
         <div class="mp-grid">
           <section class="panel">
-            <div class="panel-head"><h2>Stips and blockers</h2><div class="meta">Stage "__AGING_STAGE__": yellow after __AGING_YELLOW__ days in stage, red after __AGING_RED__.</div></div>
+            <div class="panel-head"><h2>Stips and blockers</h2><div class="meta">__AGING_COLUMN__ date more than __AGING_YELLOW__ days ago: yellow; more than __AGING_RED__ days ago: red.</div></div>
             <div class="panel-body">
               <div class="mp-controls">
                 <label>Sort by stip type <select id="stipTypeSort" aria-label="Sort by stip type"><option value="">Report order</option></select></label>
@@ -362,7 +362,10 @@ __BLOOM_FRAME__
         if (!rows.length) { document.getElementById("stipBody").innerHTML = '<tr><td colspan="10">None today.</td></tr>'; return; }
         document.getElementById("stipBody").innerHTML = rows.map(function (r) {
           const cls = r.aging === "red" ? "mp-age-red" : (r.aging === "yellow" ? "mp-age-yellow" : "");
-          const since = r.stage_since ? "In stage since " + r.stage_since + (r.stage_since_basis === "milestone" ? " (last milestone date)" : "") : "";
+          const tips = [];
+          if (r.design_complete) tips.push("Design complete " + r.design_complete + (r.days_since_design_complete != null ? " (" + r.days_since_design_complete + " days ago)" : ""));
+          if (r.stage_since) tips.push("In stage since " + r.stage_since + (r.stage_since_basis === "milestone" ? " (last milestone date)" : ""));
+          const since = tips.join("; ");
           return '<tr' + (cls ? ' class="' + cls + '"' : "") + ">" + [
             td(esc(r.project_number)), td(esc(r.customer)), td(esc(r.rep)), td(esc(dash(r.sale_date))), td(esc(r.ops_step || r.savajo_status)),
             '<td class="mp-num" title="' + esc(since) + '">' + num(r.days_in_stage) + "</td>",
@@ -499,7 +502,7 @@ def render_momentum_pipeline_html() -> str:
         .replace("__BLOOM_FRAME__", bloom_frame_script(indent="      "))
         .replace("__JEFF__", str(JEFF_SA_BUSINESS_DAYS))
         .replace("__MISSING_DAYS__", str(MISSING_SALE_BUSINESS_DAYS))
-        .replace("__AGING_STAGE__", html.escape(DESIGN_COMPLETE_AGING_STAGE))
+        .replace("__AGING_COLUMN__", html.escape(DESIGN_AGING_COLUMN))
         .replace("__AGING_YELLOW__", str(DESIGN_AGING_YELLOW_AFTER_DAYS))
         .replace("__AGING_RED__", str(DESIGN_AGING_RED_AFTER_DAYS))
         .replace("__DRY_CHECKED__", dry_checked)
@@ -516,7 +519,7 @@ def json_view(snapshot: dict | None, identity) -> dict:
         "sa_photo_business_days": JEFF_SA_BUSINESS_DAYS,
         "missing_sale_business_days": MISSING_SALE_BUSINESS_DAYS,
         "missing_sale_lookback_days": MISSING_SALE_LOOKBACK_DAYS,
-        "design_aging_stage": DESIGN_COMPLETE_AGING_STAGE,
+        "design_aging_column": DESIGN_AGING_COLUMN,
         "design_aging_yellow_after_days": DESIGN_AGING_YELLOW_AFTER_DAYS,
         "design_aging_red_after_days": DESIGN_AGING_RED_AFTER_DAYS,
     }

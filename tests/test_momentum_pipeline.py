@@ -607,8 +607,10 @@ class JeffRequests1214Tests(unittest.TestCase):
                 self.assertEqual(s["sale_date"], p["sale_date"])
                 self.assertEqual(s["stage_since"], p["stage_since"])
                 self.assertEqual(s["days_in_stage"], mp._days(p["stage_since"], snap["report_date"]))
-        # No stage is literally "Design Complete" on the report: nothing colored.
-        self.assertEqual([s for s in v["stips"] if s["aging"]], [])
+        # Aging keys off the Design Complete date column, not a stage name.
+        for s in v["stips"]:
+            for key in ("design_complete", "days_since_design_complete"):
+                self.assertIn(key, s)
 
     def test_stips_html_has_sorts_and_sale_date(self):
         html = page_mod.render_momentum_pipeline_html()
@@ -622,34 +624,102 @@ class JeffRequests1214Tests(unittest.TestCase):
         self.assertIn("mp-age-red", html)
         self.assertNotIn("__AGING_", html)
 
+    def test_days_since_design_complete(self):
+        f = mp.days_since_design_complete
+        self.assertIsNone(f(None, "2026-12-30"))
+        self.assertIsNone(f("", "2026-12-30"))
+        self.assertIsNone(f("   ", "2026-12-30"))
+        self.assertIsNone(f("not a date", "2026-12-30"))
+        self.assertIsNone(f("2026-13-45", "2026-12-30"))
+        self.assertIsNone(f("2026-12-01", ""))
+        self.assertEqual(f("2026-12-30", "2026-12-30"), 0)
+        self.assertEqual(f("2026-12-22", "2026-12-30"), 8)
+        self.assertEqual(f("12/22/2026", "2026-12-30"), 8)
+        self.assertEqual(f("2027-01-05", "2026-12-30"), -6)
+
     def test_design_complete_aging_thresholds(self):
-        self.assertEqual(mp.DESIGN_COMPLETE_AGING_STAGE, "Design Complete")
+        self.assertEqual(mp.DESIGN_AGING_COLUMN, "Design Complete")
+        self.assertFalse(hasattr(mp, "DESIGN_COMPLETE_AGING_STAGE"))
         f = mp.design_complete_aging
-        self.assertEqual(f("Design Complete", 7), "")
-        self.assertEqual(f("Design Complete", 8), "yellow")
-        self.assertEqual(f("Design Complete", 21), "yellow")
-        self.assertEqual(f("Design Complete", 22), "red")
-        self.assertEqual(f("  design complete ", 30), "red")
-        self.assertEqual(f("Design Not Complete", 30), "")
-        self.assertEqual(f("SA Scheduled", 30), "")
-        self.assertEqual(f("Design Complete", None), "")
+        self.assertEqual(f(None), "")
+        self.assertEqual(f(-6), "")
+        self.assertEqual(f(0), "")
+        self.assertEqual(f(7), "")
+        self.assertEqual(f(8), "yellow")
+        self.assertEqual(f(21), "yellow")
+        self.assertEqual(f(22), "red")
+        self.assertEqual(f(400), "red")
 
     def test_design_complete_aging_in_view(self):
+        report = "2026-12-30"
+        cases = {
+            # project_number: (design_complete, ops_step, expected days, expected aging)
+            "BLANK": (None, "Permit Not Sent, PTI Ok", None, ""),
+            "EMPTY": ("", "Permit Not Sent, PTI Ok", None, ""),
+            "JUNK": ("TBD", "Permit Not Sent, PTI Ok", None, ""),
+            "FUTURE": ("2027-01-04", "Permit Not Sent, PTI Ok", -5, ""),
+            "D0": ("2026-12-30", "Permit Not Sent, PTI Ok", 0, ""),
+            "D7": ("2026-12-23", "Permit Not Sent, PTI Ok", 7, ""),
+            "D8": ("2026-12-22", "Permit Not Sent, PTI Ok", 8, "yellow"),
+            "D21": ("2026-12-09", "Permit Sent Not Approved, PTI Ok", 21, "yellow"),
+            "D22": ("2026-12-08", "Permit Sent Not Approved, PTI Ok", 22, "red"),
+            "OLD": ("2025-06-01", "Permit Not Sent, PTI Ok", 577, "red"),
+            # Independent of the ops step, including a recent stage change.
+            "DNC": ("2026-11-01", "Design Not Complete", 59, "red"),
+            "SA": ("2026-12-20", "SA Scheduled", 10, "yellow"),
+        }
         snap = {
-            "report_date": "2026-12-30",
+            "report_date": report,
             "projects": [
-                {"project_number": "Y", "ops_step": "Design Complete", "stage_since": "2026-12-22", "sale_date": "2026-11-01"},
-                {"project_number": "R", "ops_step": "Design Complete", "stage_since": "2026-12-08", "sale_date": "2026-10-01"},
-                {"project_number": "N", "ops_step": "Design Complete", "stage_since": "2026-12-23"},
-                {"project_number": "O", "ops_step": "Design Not Complete", "stage_since": "2026-11-01"},
+                {"project_number": n, "ops_step": o, "design_complete": dc, "stage_since": "2026-12-29", "sale_date": "2026-10-01"}
+                for n, (dc, o, _, _) in cases.items()
             ],
-            "stips": [{"project_number": n, "ops_step": o, "active_stips": ["Deed"]} for n, o in (("Y", "Design Complete"), ("R", "Design Complete"), ("N", "Design Complete"), ("O", "Design Not Complete"))],
+            "stips": [{"project_number": n, "ops_step": o, "active_stips": ["Deed"]} for n, (_, o, _, _) in cases.items()]
+            + [{"project_number": "NOPROJ", "ops_step": "", "active_stips": ["Deed"]}],
         }
         v = mp.build_view(snap)
-        self.assertEqual({s["project_number"]: (s["days_in_stage"], s["aging"]) for s in v["stips"]},
-                         {"Y": (8, "yellow"), "R": (22, "red"), "N": (7, ""), "O": (59, "")})
-        self.assertEqual(next(s for s in v["stips"] if s["project_number"] == "Y")["sale_date"], "2026-11-01")
+        got = {s["project_number"]: (s["days_since_design_complete"], s["aging"]) for s in v["stips"]}
+        want = {n: (d, a) for n, (_, _, d, a) in cases.items()}
+        want["NOPROJ"] = (None, "")
+        self.assertEqual(got, want)
+        row = next(s for s in v["stips"] if s["project_number"] == "D22")
+        self.assertEqual(row["design_complete"], "2026-12-08")
+        self.assertEqual(row["days_in_stage"], 1)
+        self.assertEqual(row["sale_date"], "2026-10-01")
+        self.assertIsNone(next(s for s in v["stips"] if s["project_number"] == "EMPTY")["design_complete"])
 
+    def test_design_complete_aging_on_sample_fixture(self):
+        snap = mp.parse_report(fixture_bytes(), FILENAME)
+        mp.carry_stage_since(snap["projects"], None, snap["report_date"])
+        by_number = {p["project_number"]: p for p in snap["projects"]}
+        v = mp.build_view(snap)
+        counts = {"yellow": 0, "red": 0, "": 0}
+        for s in v["stips"]:
+            p = by_number.get(s["project_number"]) or {}
+            dc = p.get("design_complete")
+            self.assertEqual(s["design_complete"], dc or None)
+            days = None
+            if dc:
+                days = (date.fromisoformat(snap["report_date"]) - date.fromisoformat(dc)).days
+            self.assertEqual(s["days_since_design_complete"], days)
+            expected = "" if days is None or days <= 7 else ("yellow" if days <= 21 else "red")
+            self.assertEqual(s["aging"], expected, s["project_number"])
+            counts[s["aging"]] += 1
+        self.assertGreater(counts["yellow"], 0)
+        self.assertGreater(counts["red"], 0)
+
+    def test_stips_meta_describes_design_complete_date_rule(self):
+        html = page_mod.render_momentum_pipeline_html()
+        self.assertIn("Design Complete date more than 7 days ago: yellow; more than 21 days ago: red.", html)
+        self.assertIn('"Design complete "', html)
+        self.assertNotIn("days in stage, red after", html)
+
+    def test_json_view_rules_name_design_aging_column(self):
+        rules = page_mod.json_view(None, None)["rules"]
+        self.assertEqual(rules["design_aging_column"], "Design Complete")
+        self.assertNotIn("design_aging_stage", rules)
+        self.assertEqual(rules["design_aging_yellow_after_days"], 7)
+        self.assertEqual(rules["design_aging_red_after_days"], 21)
 
 CANCELLED_BUFFALO = "adf3106e-d371-47ff-ab9e-6f7f33ecf415"
 SOLD_BUFFALO = "7981f111-73f2-4593-9662-6b95d99bf51a"

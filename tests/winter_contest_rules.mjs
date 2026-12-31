@@ -157,4 +157,34 @@ assert.equal(oneSale.people[0].unit, "sale");
 assert.equal(WC.countUnit(1, "sale", "sales"), "sale");
 assert.equal(WC.countUnit(33, "sale", "sales"), "sales");
 
+// Rueben Hand is a consultant, not an FMA: off the Top FMA demos board, still on Top sales.
+const winterRoster = [
+  { name: "Seth Zimmer", setterLastName: "Zimmer" },
+  { name: "Bo Hill", setterLastName: "Hill" },
+  { name: "Sawyer Vermeesch", setterLastName: "Vermeesch" },
+  { name: "Jordan Meehan", setterLastName: "Meehan" },
+  { name: "Marissa Mancini", setterLastName: "Mancini" },
+];
+const winterDemos = { Zimmer: 11, Hill: 9, Vermeesch: 7, Meehan: 5, Mancini: 3 };
+const withRuebenRoster = winterRoster.concat([{ name: "Rueben Hand", setterLastName: "Hand" }]);
+const withRuebenDemos = { ...winterDemos, Hand: 3 };
+const ruebenBoard = WC.buildSetters({ today: "2026-12-31", demos: withRuebenDemos, roster: withRuebenRoster });
+assert.equal(ruebenBoard.people.some((p) => /Hand/.test(p.name) || /Hand/.test(p.lastName)), false);
+assert.deepEqual(
+  ruebenBoard.people.map((p) => p.name),
+  ["Seth Zimmer", "Bo Hill", "Sawyer Vermeesch", "Jordan Meehan", "Marissa Mancini"],
+);
+// Same inputs with and without Rueben: every other FMA row is identical.
+assert.deepEqual(
+  ruebenBoard.people,
+  WC.buildSetters({ today: "2026-12-31", demos: winterDemos, roster: winterRoster }).people,
+);
+const salesWithRueben = WC.buildClosers({
+  today: "2026-12-31",
+  sales: { "Zachary Maecker": 9, "Quincy Sermons": 8, "Allen Frazier": 5, "Rueben Hand": 5, "Brooke Simpson": 3 },
+});
+const ruebenSales = salesWithRueben.people.find((p) => p.name === "Rueben Hand");
+assert.equal(Boolean(ruebenSales), true);
+assert.equal(ruebenSales.total, 5);
+
 console.log("winter contest rules ok");

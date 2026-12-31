@@ -126,6 +126,22 @@ var WinterContest = (function () {
     return "";
   }
 
+  // Roster setters who are not FMAs for this contest (Evan 2026-12-10, again
+  // 2026-12-31: Rueben Hand is a consultant). Same exclusion as the Christmas
+  // FMA board. Removed from the Top FMA demos board only. The Top sales board
+  // is built from sales owners and is not touched.
+  var EXCLUDED_FMAS = [
+    { name: "Rueben Hand", setterLastName: "Hand" }
+  ];
+
+  function isExcludedFma(lastName) {
+    var key = normKey(lastName);
+    if (!key) return false;
+    return EXCLUDED_FMAS.some(function (x) {
+      return normKey(x && x.setterLastName) === key;
+    });
+  }
+
   function buildSetters(input) {
     input = input || {};
     var elapsed = elapsedInclusiveDays(input.today);
@@ -143,6 +159,7 @@ var WinterContest = (function () {
       var label = cleanLabel(last);
       var matches = names[normKey(label)] || [];
       if (!matches.length) return;
+      if (isExcludedFma(label)) return;
       var row = pace(total, SETTER_GOAL, SETTER_MONTHLY, elapsed);
       row.name = matches.length === 1 ? matches[0] : label;
       row.lastName = label;
